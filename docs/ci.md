@@ -44,6 +44,8 @@ checks passes with no comment. For a summary-only gate, drop `comment: true` and
 - `args` starts with the lockfile, then only `-p`, `-t` and the other target options ([below](#compare-to)). Pass
   `-p` explicitly: otherwise the runner's own Python is checked.
 
+For ready-to-copy Dependabot and Renovate configurations, including their token and comment behavior, see [Using the CI gate with dependency bots](bots.md).
+
 To check the whole lockfile instead, leave out `compare-to` and `comment` (and add `push` to `on:` to check your main
 branch too):
 
