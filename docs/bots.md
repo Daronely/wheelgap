@@ -2,7 +2,7 @@
 
 wheelgap's pull-request gate works with both Dependabot and Renovate. The gate runs in GitHub Actions on the dependency bot's pull request; it does not need a separate command or a Renovate post-upgrade hook.
 
-The gate compares the pull request's lockfile with the base branch. It fails only when the update adds a package with a wheel gap or makes an existing package worse on a target you support. For example, if a bump replaces a release that has a Windows ARM wheel with one that does not, the check fails and the report identifies the package, the bumped version, and the affected target. Whenever the check runs, the job summary contains the report. With `comment: true`, the pull-request comment also says how to get the wheel back: the nearest newer release that has it, or the last older one that did. In v0.14.0 that hint is only in the comment, so a summary-only gate, or one whose comment can't be posted, shows the gap without it; after 0.14.0 the `fix` input puts it in the job summary too ([how it says it](ci.md#pr-gate)). With `comment: true`, wheelgap also posts or updates one pull-request comment when something got worse.
+The gate compares the pull request's lockfile with the base branch. It fails only when the update adds a package with a wheel gap or makes an existing package worse on a target you support. For example, if a bump replaces a release that has a Windows ARM wheel with one that does not, the check fails and the report names the package, the bumped version and the target. Whenever the check runs, the job summary has the report, and with the `fix` input (on by default) each gap there gets its fix: an upgrade to the nearest release that has the wheel, else an unofficial gap wheel, else why there's none ([how it says it](ci.md#pr-gate)). With `comment: true`, wheelgap also posts or updates one pull-request comment with the same report when something got worse.
 
 ## Dependabot
 
@@ -39,7 +39,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: wheelgap/wheelgap@v0.14.0
+      - uses: wheelgap/wheelgap@v0.15.0
         with:
           args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,win-arm64
           compare-to: base
@@ -52,7 +52,7 @@ If comments are not needed, omit `pull-requests: write` and set `comment: false`
 
 ## Renovate
 
-Renovate detects `uv.lock` through its `pep621` manager and updates the project manifest and lockfile. A minimal `renovate.json` is enough:
+Renovate reads `pyproject.toml` with its `pep621` manager and updates it and `uv.lock` together. A minimal `renovate.json` is enough:
 
 ```json
 {
