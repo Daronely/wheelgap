@@ -3205,6 +3205,40 @@ def _project_script(base: str, texts: list[str], stdin: bool = False, npm_projec
     return None
 
 
+# Flags of `pip uninstall` and `uv pip uninstall` that don't change which packages are removed or from where.
+_PIP_UNINSTALL_FLAGS = frozenset(_PIP_GLOBAL_FLAGS) | {"-y", "--yes", "-v", "--verbose", "--break-system-packages"}
+_UV_PIP_UNINSTALL_FLAGS = frozenset({"--system", "--break-system-packages", "-q", "--quiet", "-v", "--verbose"})
+
+
+def _uninstalls_installer_tools(args: list[_Word], uv: bool) -> bool:
+    """True for `pip uninstall -y pip setuptools wheel` and the like: it removes only installer tools.
+
+    A hardening step in a final stage, and harmless to the answer: it changes no package that was installed. Any
+    other name (a dependency wheelgap answers for), a requirements file, a version, a flag that isn't known to be
+    harmless or a value wheelgap can't read gives False, and the line is refused as before.
+    """
+    allowed = _UV_PIP_UNINSTALL_FLAGS if uv else _PIP_UNINSTALL_FLAGS
+    names = []
+    value_next = False  # the word after `--root-user-action` is its value
+    for word in args:
+        if not word.exact:
+            return False
+        text = word.text
+        if value_next:
+            value_next = False
+            continue
+        if text.startswith("-"):
+            if not uv and text == "--root-user-action":
+                value_next = True
+            elif text not in allowed and not (not uv and text.startswith("--root-user-action=")):
+                return False
+            continue
+        if _requirement_name(text) not in _INSTALLER_TOOLS or not re.fullmatch(r"[A-Za-z0-9._-]+", text):
+            return False
+        names.append(text)
+    return bool(names)
+
+
 def _requirement_name(text: str) -> str | None:
     """The normalised project name of a requirement written on a command line, or None if it isn't a plain one."""
     m = re.fullmatch(
@@ -4213,6 +4247,8 @@ class _RunReader:
         subcommand = args[0].text if args[0].exact else None
         if subcommand in ("--version", "-V", "list", "freeze", "check", "show", "cache", "help", "debug", "tree"):
             return "pip", ""  # nothing is installed, and nothing is read
+        if subcommand == "uninstall" and _uninstalls_installer_tools(args[1:], uv):
+            return "pip", ""  # `pip uninstall -y pip`: removes the installer, not a package wheelgap answers for
         if subcommand != "install":
             stop(
                 f"`{tool} {_shown(args[0].text, 40)}`: only `install` is read of {tool}'s commands, and this one may "

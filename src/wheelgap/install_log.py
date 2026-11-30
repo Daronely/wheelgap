@@ -192,6 +192,22 @@ def ran_on_pypy(text: str) -> bool:
     return bool(_PYPY.search(text))
 
 
+def uv_failed_names(text: str) -> set[str]:
+    """The normalised names of the packages uv's own failed-build lines name (see _UV), read after the prefixes
+    failed_builds strips (GitHub Actions' timestamp, BuildKit's step). uv applies its Requires-Python rule, not pip's,
+    to the packages it builds, so the caller checks these as uv does; a package pip failed to build in the same log
+    keeps pip's rule."""
+    names: set[str] = set()
+    for line in _ANSI.sub("", text).splitlines():
+        if m := _TIMESTAMP.match(line):
+            line = line[m.end() :]
+        if m := _BUILDKIT.match(line):
+            line = line[m.end() :]
+        if (m := _UV.match(line)) and (uv := _UV_NAME_VERSION.fullmatch(m.group(1))):
+            names.add(canonicalize_name(uv.group(1)))
+    return names
+
+
 def failed_builds(text: str, other_index: bool = False) -> list[tuple[str, str | None]]:
     """The (name, version) of each package the log says failed to build, in the order the log names them. The version
     is the one uv names; for pip, the one the `Collecting`, `Downloading` and `Using cached` lines since the package's

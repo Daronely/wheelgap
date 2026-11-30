@@ -17,6 +17,7 @@ from wheelgap.install_log import (
     failed_builds,
     ran_on_pypy,
     read_log,
+    uv_failed_names,
 )
 from wheelgap.sources import SourceError
 
@@ -872,3 +873,84 @@ def test_a_failure_before_building_is_refused_when_buildkit_steps_interleave():
     )
     with pytest.raises(SourceError, match="more than one Docker build step"):
         failed_builds(text)
+
+
+@pytest.mark.parametrize("prefix", ["", "2026-11-25T10:00:00.1234567Z "])  # a raw GitHub Actions log, as in #869
+def test_uv_log_applies_uv_requires_python_rule(tmp_path, capsys, fake_pypi, monkeypatch, prefix):
+    # uv builds an sdist whose Requires-Python excludes Python 3.14 (it checks only the lower bound), so the gap is
+    # source, with pip's refusal noted; the same failure in a pip log is read by pip's rule, as missing.
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(
+        FAKE_INDEX, "rangesdist", {"1.0": [{"filename": "rangesdist-1.0.tar.gz", "requires_python": "<3.14"}]}
+    )
+    uv_log = tmp_path / "uv.log"
+    uv_log.write_text(
+        f"{prefix}Resolved 1 package in 5ms\n{prefix}  × Failed to build `rangesdist==1.0`\n", encoding="utf-8"
+    )
+    pip_log = tmp_path / "pip.log"
+    pip_log.write_text(
+        "Collecting rangesdist==1.0\n"
+        "  Downloading rangesdist-1.0.tar.gz (12 kB)\n"
+        "Building wheels for collected packages: rangesdist\n"
+        "  Building wheel for rangesdist (pyproject.toml) ... error\n"
+        "  ERROR: Failed building wheel for rangesdist\n"
+        "Failed to build rangesdist\n"
+        "ERROR: Could not build wheels for rangesdist, which is required to install pyproject.toml-based projects\n",
+        encoding="utf-8",
+    )
+    code, out, _ = run(capsys, "--from-log", str(uv_log), "-p", "3.14", "-t", "win-amd64", "--json", "--no-cache")
+    assert code == 1  # a source build is a gap under the default --fail-on source
+    (pkg,) = json.loads(out)["packages"]
+    assert pkg["results"] == {"win-amd64": "source"}
+    assert pkg["pip_refuses"] == {"rangesdist-1.0.tar.gz": "requires Python <3.14"}
+    code, _, _ = run(
+        capsys, "--from-log", str(uv_log), "-p", "3.14", "-t", "win-amd64", "--fail-on", "missing", "--no-cache"
+    )
+    assert code == 0
+    code, out, _ = run(capsys, "--from-log", str(pip_log), "-p", "3.14", "-t", "win-amd64", "--json", "--no-cache")
+    assert code == 1
+    (pkg,) = json.loads(out)["packages"]
+    assert pkg["results"] == {"win-amd64": "missing"}
+    assert "pip_refuses" not in pkg
+
+
+@pytest.mark.parametrize(
+    "prefix", ["", "2026-11-25T10:00:00.1234567Z ", "#12 28.56 ", "2026-11-25T10:00:00Z #12 28.56 "]
+)
+def test_uv_failed_names_are_only_the_packages_uv_failed_to_build(prefix):
+    # A job that runs uv and then pip: only what uv failed to build follows uv's Requires-Python rule; pip's failure
+    # keeps pip's. The prefixes are the ones failed_builds strips (GitHub Actions, docker build --progress=plain).
+    text = "".join(
+        prefix + line + "\n"
+        for line in ("  × Failed to build `Range_Sdist==1.0`", "Collecting nowheels==0.9", *BUILD_FAILED.splitlines())
+    )
+    assert uv_failed_names(text) == {"range-sdist"}
+    assert uv_failed_names(prefix + BUILD_FAILED) == set()
+
+
+def test_a_mixed_uv_and_pip_log_gives_uv_rule_only_to_uv_failures(tmp_path, capsys, fake_pypi, monkeypatch):
+    # A job that runs uv and then pip, under a BuildKit prefix: what uv failed to build is source (uv ignores the
+    # sdist's upper Requires-Python bound), what pip failed to build stays missing, with no pip_refuses.
+    from conftest import FAKE_INDEX
+
+    for name in ("rangesdist", "pipsdist"):
+        monkeypatch.setitem(FAKE_INDEX, name, {"1.0": [{"filename": f"{name}-1.0.tar.gz", "requires_python": "<3.14"}]})
+    lines = (
+        "  × Failed to build `rangesdist==1.0`",
+        "Collecting pipsdist==1.0",
+        "  Downloading pipsdist-1.0.tar.gz (12 kB)",
+        "Building wheels for collected packages: pipsdist",
+        "  Building wheel for pipsdist (pyproject.toml) ... error",
+        "  ERROR: Failed building wheel for pipsdist",
+        "Failed to build pipsdist",
+    )
+    log = tmp_path / "mixed.log"
+    log.write_text("".join(f"#12 28.56 {line}\n" for line in lines), encoding="utf-8")
+    code, out, _ = run(capsys, "--from-log", str(log), "-p", "3.14", "-t", "win-amd64", "--json", "--no-cache")
+    assert code == 1
+    packages = {pkg["name"]: pkg for pkg in json.loads(out)["packages"]}
+    assert packages["rangesdist"]["results"] == {"win-amd64": "source"}
+    assert packages["rangesdist"]["pip_refuses"] == {"rangesdist-1.0.tar.gz": "requires Python <3.14"}
+    assert packages["pipsdist"]["results"] == {"win-amd64": "missing"}
+    assert "pip_refuses" not in packages["pipsdist"]

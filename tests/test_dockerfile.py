@@ -5125,6 +5125,12 @@ _INSTALL = "RUN pip install -r requirements.txt\n"
         ("RUN python -m venv .venv\nRUN .venv/bin/python -m pip install -r requirements.txt\n", {"venv": [4]}),
         ('SHELL ["/bin/bash", "-o", "pipefail", "-c"]\n' + _INSTALL, {}),
         ('SHELL ["bash", "-euxo", "pipefail", "-c"]\n' + _INSTALL, {}),
+        # #867: removing the installer itself (a hardening step) changes no installed package.
+        (_INSTALL + "RUN python -m pip uninstall -y pip\n", {}),
+        (_INSTALL + "RUN pip uninstall --yes -q pip setuptools wheel\n", {}),
+        (_INSTALL + "RUN pip uninstall -y --root-user-action ignore Setuptools\n", {}),
+        (_INSTALL + "RUN pip3 uninstall -y --root-user-action=ignore pip && rm -rf /root/.cache\n", {"shell": [5]}),
+        (_INSTALL + "RUN uv pip uninstall --system pip setuptools\n", {}),
         # Installer set-up is passed over, and named.
         ("RUN pip install --no-cache-dir --upgrade pip setuptools wheel\n" + _INSTALL, {"installer-tools": [4]}),
         (
@@ -5672,6 +5678,13 @@ def test_cli_dockerfile_inputs_warns_about_a_project_script_after_the_install(tm
         (_INSTALL + "RUN uv sync --locked\n", ":5: `uv sync` isn't read"),
         (_INSTALL + "RUN uv run pytest\n", ":5: `uv run pytest` isn't read"),
         (_INSTALL + "RUN pip uninstall -y six\n", ":5: `pip uninstall`: only `install` is read of pip's"),
+        # #867: uninstalling a dependency still changes the answer, even next to pip.
+        (_INSTALL + "RUN pip uninstall -y pip six\n", ":5: `pip uninstall`: only `install` is read of pip's"),
+        (_INSTALL + "RUN uv pip uninstall --system six\n", ":5: `uv pip uninstall`: only `install` is read of uv"),
+        (_INSTALL + "RUN pip uninstall -y -r requirements.txt\n", ":5: `pip uninstall`: only `install` is read"),
+        (_INSTALL + "RUN pip uninstall -y $TOOL\n", ":5: `pip uninstall`: only `install` is read"),
+        (_INSTALL + "RUN pip uninstall -y\n", ":5: `pip uninstall`: only `install` is read"),
+        (_INSTALL + "RUN uv pip uninstall --python /venv pip\n", ":5: `uv pip uninstall`: only `install` is read"),
         (_INSTALL + "RUN pip config set global.index-url https://example.test\n", ":5: `pip config`: only"),
         (
             _INSTALL + "RUN /opt/conda/bin/pip install -r requirements.txt\n",
@@ -6720,6 +6733,22 @@ def test_cli_dockerfile_inputs_reads_a_multi_stage_dockerfile(tmp_path, capsys, 
         f"! {path} lines 9, 10, 11 run commands wheelgap can't see into, or copy files from another stage or image: "
         "any Python packages they bring are not in this answer."
     )
+
+
+def test_cli_dockerfile_inputs_reads_a_final_stage_that_uninstalls_pip(tmp_path, capsys, fake_pypi):
+    # #867: the install is in the builder stage; the final stage removes pip as a hardening step.
+    path = _context(
+        tmp_path,
+        "FROM python:3.12-slim AS builder\nWORKDIR /app\nCOPY requirements.txt .\n"
+        + _INSTALL
+        + "FROM builder\nRUN python -m pip uninstall -y pip\n",
+    )
+    argv = ["--dockerfile", str(path), "--dockerfile-inputs", "-t", "linux-x86_64", "--json"]
+    assert main(argv) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [p["name"] for p in data["packages"]] == ["purewheel"]
+    assert [entry["line"] for entry in data["dockerfile_inputs"]] == [4]
+    assert data["dockerfile_warnings"] == []
 
 
 def test_cli_dockerfile_inputs_says_when_the_system_package_manager_installs_python_packages(
