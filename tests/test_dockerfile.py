@@ -5848,7 +5848,8 @@ def test_dockerfile_requirements_reads_uv_settings_with_a_value_uv_takes(tmp_pat
     assert lines == [5]
 
 
-@pytest.mark.parametrize(("name", "good", "bad"), _UV_VALUE_CASES)
+# `--system` on _UV_PIP is the flag UV_SYSTEM_PYTHON is the default of: uv doesn't parse the setting then.
+@pytest.mark.parametrize(("name", "good", "bad"), [case for case in _UV_VALUE_CASES if case[0] != "UV_SYSTEM_PYTHON"])
 @pytest.mark.parametrize(
     ("body", "keyword"),
     [*((form + f"\nRUN {_UV_PIP}\n", form[:4]) for form in _UV_VALUE_FORMS), ("RUN {0}={1} " + _UV_PIP + "\n", "")],
@@ -5897,6 +5898,46 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         # uv lowercases ASCII letters only: a long s (U+017F) isn't an s to it.
         (f"ENV UV_NO_CACHE=ye\u017f\nRUN {_UV_PIP}\n", ":5: ENV UV_NO_CACHE=ye\u017f is not a value uv takes"),
         (f"ENV UV_PYTHON_DOWNLOADS=fal\u017fe\nRUN {_UV_PIP}\n", ":5: ENV UV_PYTHON_DOWNLOADS=fal\u017fe is not"),
+        # A flag on the command wins over the setting it is the default of: uv never parses the setting (#843).
+        (f"ENV UV_SYSTEM_PYTHON=x\nRUN {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=bogus\nRUN {_UV_PIP} --link-mode copy\n", None),
+        (f"ENV UV_COMPILE_BYTECODE=2\nRUN {_UV_PIP} --compile\n", None),
+        (f"ENV UV_COMPILE_BYTECODE=2\nRUN {_UV_PIP} --compile-bytecode\n", None),
+        (f"ENV UV_BREAK_SYSTEM_PACKAGES=maybe\nRUN {_UV_PIP} --break-system-packages\n", None),
+        (f"RUN UV_LINK_MODE=bogus {_UV_PIP} --link-mode=copy\n", None),
+        # Settings read through uv's environment options are parsed whatever the flags.
+        (f"ENV UV_NO_CACHE=x\nRUN {_UV_PIP} --no-cache\n", ":5: ENV UV_NO_CACHE=x is not a value uv takes"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN {_UV_PIP} --compile\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        # A RUN's value reaches only the commands that see it: a prefix its own command, an export the later ones.
+        (f"RUN UV_LINK_MODE=bogus echo hi && {_UV_PIP}\n", None),
+        (f"RUN UV_NO_CACHE=x pip install idna==3.7 && {_UV_PIP}\n", None),
+        (f"RUN {_UV_PIP} && export UV_LINK_MODE=bogus\n", None),
+        (f"RUN UV_LINK_MODE=bogus; {_UV_PIP}\n", None),
+        (f"RUN export UV_LINK_MODE=bogus && {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"RUN UV_LINK_MODE=bogus; export UV_LINK_MODE; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (f"RUN set -a; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"ENV UV_LINK_MODE=copy\nRUN UV_LINK_MODE=bogus; {_UV_PIP}\n", ":6: UV_LINK_MODE=bogus is not"),
+        (f"RUN if true; then export UV_LINK_MODE=bogus; fi; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        # A value uv takes on the RUN replaces a refused ENV value, and so does unsetting it, for that command.
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=bogus\nRUN export UV_LINK_MODE=copy && {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=bogus\nRUN unset UV_LINK_MODE && {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy echo hi && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN true || unset UV_LINK_MODE; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        # A default for an unset or empty variable doesn't pass the refused value on.
+        (f"ENV UV_LINK_MODE=bogus\nENV UV_LINK_MODE=${{MODE:-copy}}\nRUN {_UV_PIP}\n", None),
+        (
+            f"ARG MODE=x\nENV UV_LINK_MODE=bogus\nENV UV_LINK_MODE=${{MODE:-copy}}\nRUN {_UV_PIP}\n",
+            ":6: ENV UV_LINK_MODE",
+        ),
+        (
+            f"ENV UV_LINK_MODE=bogus\nENV UV_LINK_MODE=${{UV_LINK_MODE:-copy}}\nRUN {_UV_PIP}\n",
+            ":5: ENV UV_LINK_MODE=bogus is not",
+        ),
+        # An ARG with no default and no --build-arg expands to "", which uv refuses for a switch.
+        (f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":6: ENV UV_NO_CACHE= is not a value uv takes"),
+        (f"ARG MODE\nENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", None),
     ],
 )
 def test_dockerfile_requirements_reads_uv_setting_values_edges(tmp_path, body, error):
