@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import json
 import math
 import os
@@ -2125,6 +2126,9 @@ _ARITHMETIC_RE = re.compile(r"\(\((.*?)\)\)", re.DOTALL)
 _ARITHMETIC_ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)", re.ASCII)
 # Builtins that set or export the variables they name: `export NAME=value`, `export NAME`, `declare -x NAME`...
 _SETTING_BUILTINS = ("export", "declare", "typeset", "readonly", "local")
+# The options of bash's setting builtins that set a value as written (`export -p NAME=value` sets it in bash, though
+# dash only prints): any other (`declare -u`, `-i`, `-l`, `-n`, `export -n`) may change or hide the value.
+_PLAIN_SETTING_OPTIONS = {"export": {"p"}, "readonly": {"p"}, "declare": set("xrpg"), "typeset": set("xrpg")}
 # POSIX special builtins (2.14): a NAME=value before one stays set in the shell after it (dash, ash, bash --posix).
 _SPECIAL_BUILTINS = (
     ":",
@@ -3393,9 +3397,14 @@ class _RunReader:
         allexport = False  # `set -a`: every variable set after it is exported
         # `export NAME` with no value marks NAME exported, so a value set after it reaches uv too.
         exported_names: set[str] = set()
+        # Names a `declare -u`, `-i`, `-l`... may have given an attribute that changes any value set after it (bash's
+        # `declare -i UV_LINK_MODE` makes `copy` 0): a value uv takes isn't credited for them, a refused one counts.
+        altered: set[str] = set()
         value_problems: list[str] = []  # values uv refuses, on a uv command that reads them
 
-        def settle(name: str, value: str | None, exported: bool, conditional: str | None) -> None:
+        def settle(name: str, value: str | None, exported: bool, conditional: str | None, sets: bool = True) -> None:
+            if name in altered and _uv_value_problem(name, value) is None:
+                value = None  # a value wheelgap can't tell
             if conditional and _uv_value_problem(name, value) is None:
                 return  # it may not run: a value uv refuses counts, but one it takes replaces nothing
             if value is None and _uv_value_problem(name, run_values.get(name, shell_values.get(name))) is not None:
@@ -3406,6 +3415,9 @@ class _RunReader:
                 shell_values.pop(name, None)
             else:
                 shell_values[name] = value
+                if sets and _uv_value_problem(name, value) is not None:
+                    # The base image may export the name (wheelgap doesn't know its ENV): a refused value counts.
+                    run_values[name] = value
 
         def forget(name: str) -> None:
             # `read NAME`, `for NAME in ...`, `printf -v NAME`: a value wheelgap can't tell, even in a branch (it may
@@ -3540,11 +3552,23 @@ class _RunReader:
             changes = not shell_wrapped and not (
                 builtin and (words[0].text == "local" or (words[0].text in ("declare", "typeset") and not bash))
             )
+            # A builtin's options: under POSIX sh (dash) `export -p NAME=value` and `readonly -p` only print, and any
+            # other option is an error, so the command sets nothing wheelgap can count on; in bash only the options
+            # that don't change a value (_PLAIN_SETTING_OPTIONS) are read, and any other one leaves the names with a
+            # value wheelgap can't tell from then on.
+            options = [w.text for w in words[1:] if re.fullmatch(r"[-+][A-Za-z]+", w.text)] if builtin else []
+            plain = bash and all(
+                o[0] == "-" and set(o[1:]) <= _PLAIN_SETTING_OPTIONS.get(words[0].text, set()) for o in options
+            )
+            changes = changes and (not options or plain)
             settles = conditional or (None if changes else "a command that doesn't set the shell's variables")
             named: list[str] = []
             if builtin:
                 found, named, unknown = _named_variables(words)
                 assigns += found
+                if options and not plain:
+                    altered.update(name for name, _ in found if name in _UV_VALUES)
+                    altered.update(name for name in named if name in _UV_VALUES)
                 if unknown is not None:
                     # `export $(cat .env | xargs)`, `export $X=value`: any name, PIP_ and UV_ settings among them.
                     risky_setting = f"`{words[0].text} {unknown}` may set any variable, PIP_ and UV_ ones too:"
@@ -3563,6 +3587,9 @@ class _RunReader:
                     exported_names.add(name)
                 if not builtin:  # `read NAME`, `printf -v NAME`, `mapfile NAME`
                     forget(name)
+            # `NAME=value X=$(false)` alone exits with the substitution's status, which may stop an `&&` list (and the
+            # RUN) before the uv command: its values replace nothing.
+            substituted = not words and any(not v.exact and ("$(" in v.text or "`" in v.text) for _, v in assigns)
             for position, (name, value) in enumerate(assigns):
                 if name.startswith("UV_"):
                     uv_settings.add(name)
@@ -3571,14 +3598,20 @@ class _RunReader:
                 if name in _UV_VALUES:
                     given = value.text if value.exact else None
                     if words and not builtin and not special_builtin and position < prefixed:
+                        if name in altered and _uv_value_problem(name, given) is None:
+                            given = None  # an attribute may change it
                         prefix[name] = given
                     else:
                         # bash keeps a prefix before `export` only in POSIX mode: there it may not stay set.
                         dropped = bash and position < prefixed
                         kept = "a prefix bash drops after the command" if dropped and not settles else settles
+                        if substituted and not kept:
+                            kept = "an assignment whose command substitution may fail"
                         # Before a special builtin, dash and ash keep the value as a shell variable, but bash (the
                         # /bin/sh of Fedora, RHEL and Amazon Linux images) exports it: read as exported.
-                        settle(name, given, (builtin and position >= prefixed) or special_builtin, kept)
+                        settle(
+                            name, given, (builtin and position >= prefixed) or special_builtin, kept, not shell_wrapped
+                        )
                 if name == "UV_PROJECT_ENVIRONMENT":
                     project_environment = True
                 if name == "UV_PYTHON_DOWNLOADS" and (not value.exact or value.text.lower() not in _UV_DOWNLOADS_ON):
@@ -3605,7 +3638,10 @@ class _RunReader:
                 and words
                 and words[0].exact
                 and words[0].text == "set"
-                and any(re.fullmatch(r"-[A-Za-z]*a[A-Za-z]*", w.text) or w.text == "allexport" for w in words[1:])
+                and any(  # `set -$FLAGS` or `set $OPTS` may be `set -a` too
+                    not w.exact or re.fullmatch(r"-[A-Za-z]*a[A-Za-z]*", w.text) or w.text == "allexport"
+                    for w in itertools.takewhile(lambda w: w.text != "--", words[1:])
+                )
             ):
                 allexport = True
             if first in ("exit", "return") and not command.nested and not command.subshell:
@@ -4947,10 +4983,12 @@ def _dockerfile_requirements(
     arg_values: dict[str, bool] = {}  # the names in env that an ARG set, and whether --build-arg gave the value
     bash = False  # SHELL ["/bin/bash", "-c"]: `&>` is a redirect, not `&`
     env_names: set[str] = set()  # the names an ENV set
-    # Values that follow from what BuildKit expands an ARG with no value to: "" (it never reaches the state's
-    # environment: dispatchArg in dockerfile2llb/convert.go), so `ENV UV_NO_CACHE=$MODE` after `ARG MODE` is "", and
-    # so is `ENV M2=$MODE`. In a stage built FROM another one, a parent's ARG is "" in the first reading and keeps the
-    # parent's value in the second (see the stage boundary below); a UV_ value is checked under both.
+    # Values that follow from what BuildKit expands an ARG with no value to: "" when the base image doesn't set the
+    # name (the ARG never reaches the state's environment, dispatchArg in dockerfile2llb/convert.go, so the image's
+    # value would stay), so `ENV UV_NO_CACHE=$MODE` after `ARG MODE` may be "", and so may `ENV M2=$MODE`. In a stage
+    # built FROM another one, a parent's ARG is "" in the first reading and keeps the parent's value in the second
+    # (see the stage boundary below). A UV_ value is refused if uv refuses it under either reading, but a reading is
+    # never taken as the value: the image may set the name.
     assumed: tuple[dict[str, str], dict[str, str]] = ({}, {})
     valued: set[str] = set()  # names an ENV, or an ARG of this stage, gave a value, known or not
     stage_args: set[str] = set()  # names an ARG of this stage gave a value
@@ -5472,7 +5510,7 @@ def _dockerfile_requirements(
             # parent's. Whether the parent's ARGs are still set depends on the BuildKit version (newer ones carry
             # them over: `ds.buildArgs = append(ds.buildArgs, ds.base.buildArgs...)` in dockerfile2llb/convert.go),
             # so their values are forgotten: an install that needs one is an error, not a guess. A UV_ value made
-            # from one is checked with it as "" and as the parent's value.
+            # from one is refused if uv refuses it either as "" or as the parent's value.
             parent_args = stage_args - env_names
             for name in parent_args:
                 value = env.get(name, assumed[1].get(name))
@@ -5713,10 +5751,14 @@ def _dockerfile_requirements(
                 elif name in _UV_VALUES:
                     # `ENV UV_LINK_MODE=$UV_LINK_MODE` passes an ARG on: check the value it expands to. After an ENV
                     # of the same name, an ARG's own value may be the one a RUN sees, so it is checked too.
-                    # A value made from an ARG with no value is checked under each reading of `assumed`: refused if
-                    # either is, known only if both agree.
-                    readings = [own_value] if own_value is not None else [world.get(name) for world in assumed]
-                    seen = readings[0] if len(set(readings)) == 1 else None
+                    seen = own_value
+                    if keyword == "ENV" and seen is None and (written := _written_value(args, name)) is not None:
+                        expanded = _expand_known(written, before)
+                        seen = None if "$" in expanded else expanded
+                    # A value made from an ARG with no value is also checked under each reading of `assumed`, but
+                    # only to refuse it: the base image may set that name (BuildKit then expands the image's value),
+                    # so a reading never counts as known and never replaces a refused value.
+                    readings = [seen] if seen is not None else [world.get(name) for world in assumed]
                     problems = (_uv_value_problem(name, reading) for reading in readings)
                     if (problem := next((p for p in problems if p is not None), None)) is not None:
                         uv_value_errors[name] = f"line {number}: {keyword} {problem}"
