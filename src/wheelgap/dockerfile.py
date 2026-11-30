@@ -3531,16 +3531,16 @@ class _RunReader:
                 if detail.uv:
                     uv_installs.append(detail)
                     sees = dict(run_values)
-                    for name, value in prefix.items():
+                    for name, given in prefix.items():
                         # A value wheelgap can't tell keeps a refused one: it may be that value passed on.
-                        if value is not None or _uv_value_problem(name, sees.get(name)) is None:
-                            sees[name] = value
+                        if given is not None or _uv_value_problem(name, sees.get(name)) is None:
+                            sees[name] = given
                     # Only a known value or an unset replaces the ENV's: an unknown one may pass a refused one on.
                     detail.uv_run = frozenset(n for n, v in sees.items() if v is not None) | (run_unset - prefix.keys())
                     value_problems += [
                         problem
-                        for name, value in sees.items()
-                        if _uv_reads(name, detail) and (problem := _uv_value_problem(name, value)) is not None
+                        for name, seen in sees.items()
+                        if _uv_reads(name, detail) and (problem := _uv_value_problem(name, seen)) is not None
                     ]
                 if detail.sync and no_downloads:
                     detail.no_python_downloads = True
