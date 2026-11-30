@@ -5835,6 +5835,7 @@ _UV_VALUE_CASES = [
 
 _UV = "COPY --from=ghcr.io/astral-sh/uv:0.9.1 /uv /uvx /bin/\n"
 _UV_PIP = "uv pip install --system -r requirements.txt"
+_BASH = 'SHELL ["/bin/bash", "-c"]\n'
 _UV_VALUE_FORMS = ["ENV {0}={1}", "ENV {0} {1}", "ARG {0}={1}", "ENV A=1 {0}={1} B=2"]
 
 
@@ -5944,6 +5945,23 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         # An ARG with no default and no --build-arg expands to "", which uv refuses for a switch.
         (f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":6: ENV UV_NO_CACHE= is not a value uv takes"),
         (f"ARG MODE\nENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", None),
+        # A prefix before a special builtin stays set only in a POSIX shell: not in bash, or after `command`.
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy : && {_UV_PIP}\n", None),
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy : && {_UV_PIP}\n", ":6: ENV UV_LINK_MODE=bogus is not"),
+        (
+            f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy export X; {_UV_PIP}\n",
+            ":6: ENV UV_LINK_MODE=bogus is",
+        ),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy command : && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        # A program run by `env`, `sudo` or `nohup` doesn't change the shell's variables.
+        (f"ENV UV_LINK_MODE=bogus\nRUN env UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN sudo export UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN nohup unset UV_LINK_MODE; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"RUN env UV_LINK_MODE=bogus; {_UV_PIP}\n", None),
+        # dash has no `declare`, and `local` fails outside a function: only bash's `declare` replaces the value.
+        (f"ENV UV_LINK_MODE=bogus\nRUN declare -x UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN local UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN declare -x UV_LINK_MODE=copy; {_UV_PIP}\n", None),
     ],
 )
 def test_dockerfile_requirements_reads_uv_setting_values_edges(tmp_path, body, error):

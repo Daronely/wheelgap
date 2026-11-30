@@ -3441,6 +3441,7 @@ class _RunReader:
             elif negated:
                 conditional = "negated with `!`, so the RUN succeeds only when it fails"
             # Wrappers that run the rest as the command.
+            wrappers: list[str] = []
             while (
                 words
                 and words[0].exact
@@ -3456,6 +3457,7 @@ class _RunReader:
                 )
             ):
                 wrapper = words[0].text
+                wrappers.append(wrapper)
                 words = words[1:]
                 if wrapper == "command" and words and words[0].text in ("-v", "-V"):
                     words = [_Word("type")]
@@ -3472,8 +3474,20 @@ class _RunReader:
             prefixed = len(assigns)  # `NAME=value command`: for that command alone
             prefix: dict[str, str | None] = {}
             builtin = bool(words) and words[0].exact and words[0].text in _SETTING_BUILTINS
-            # Before a POSIX special builtin (`:`, `eval`, `set`...) a NAME=value stays set in the shell.
-            special_builtin = bool(words) and words[0].exact and words[0].text in _SPECIAL_BUILTINS
+            # Before a POSIX special builtin (`:`, `eval`, `set`...) a NAME=value stays set in the shell: not in bash
+            # (outside --posix), and not after `command` or `builtin`, which drop that.
+            special_builtin = (
+                not bash and not wrappers and bool(words) and words[0].exact and words[0].text in _SPECIAL_BUILTINS
+            )
+            # Whether this command can change the shell's variables. `env`, `sudo`, `nice`, `nohup` and `exec` run a
+            # program, so `env NAME=value;` or `sudo export NAME=value` sets nothing; dash has no `declare` or
+            # `typeset`, and `local` fails outside a function. Such a command's values can still be refused (it may
+            # be another shell than wheelgap thinks), but they replace nothing.
+            shell_wrapped = any(w in ("sudo", "exec", "nice", "nohup", "env") for w in wrappers)
+            changes = not shell_wrapped and not (
+                builtin and (words[0].text == "local" or (words[0].text in ("declare", "typeset") and not bash))
+            )
+            settles = conditional or (None if changes else "a command that doesn't set the shell's variables")
             named: list[str] = []
             if builtin:
                 found, named, unknown = _named_variables(words)
@@ -3491,7 +3505,7 @@ class _RunReader:
                 if _installer_setting(name):
                     risky_setting = name
                 if builtin and name in shell_values:  # `export NAME` of a shell variable set before
-                    settle(name, shell_values[name], True, conditional)
+                    settle(name, shell_values[name], True, settles)
                 if builtin and name in _UV_VALUES:  # even in a branch: it may run, and a refused value then counts
                     exported_names.add(name)
             for position, (name, value) in enumerate(assigns):
@@ -3504,7 +3518,10 @@ class _RunReader:
                     if words and not builtin and not special_builtin and position < prefixed:
                         prefix[name] = given
                     else:
-                        settle(name, given, builtin and position >= prefixed, conditional)
+                        # bash keeps a prefix before `export` only in POSIX mode: there it may not stay set.
+                        dropped = bash and position < prefixed
+                        kept = "a prefix bash drops after the command" if dropped and not settles else settles
+                        settle(name, given, builtin and position >= prefixed, kept)
                 if name == "UV_PROJECT_ENVIRONMENT":
                     project_environment = True
                 if name == "UV_PYTHON_DOWNLOADS" and (not value.exact or value.text.lower() not in _UV_DOWNLOADS_ON):
@@ -3515,7 +3532,7 @@ class _RunReader:
                     # Entries as written: Python reads a relative or empty one against the folder pip runs in.
                     known = value.exact and "$" not in value.text and python_env.get(name, []) is not None
                     python_env[name] = [*(python_env.get(name) or []), *value.text.split(":")] if known else None
-            if words and words[0].exact and words[0].text == "unset" and not conditional:
+            if words and words[0].exact and words[0].text == "unset" and not settles:
                 operands = [word.text for word in words[1:]]
                 if all(word.exact for word in words[1:]) and not any(
                     text.startswith("-") and "f" in text for text in operands
@@ -3527,7 +3544,8 @@ class _RunReader:
                             exported_names.discard(name)
                             run_unset.add(name)
             if (
-                words
+                changes
+                and words
                 and words[0].exact
                 and words[0].text == "set"
                 and any(re.fullmatch(r"-[A-Za-z]*a[A-Za-z]*", w.text) or w.text == "allexport" for w in words[1:])
