@@ -5925,6 +5925,14 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         (f"ENV UV_LINK_MODE=bogus\nRUN unset UV_LINK_MODE && {_UV_PIP}\n", None),
         (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy echo hi && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
         (f"ENV UV_LINK_MODE=bogus\nRUN true || unset UV_LINK_MODE; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        # A value wheelgap can't tell on the RUN keeps a refused one: it may be that value passed on, or empty.
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=$X {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN export UV_LINK_MODE=$X && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"RUN export UV_LINK_MODE=bogus; export UV_LINK_MODE=$X; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (f"RUN export UV_LINK_MODE=bogus; UV_LINK_MODE=$X {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        # A value uv takes in a pipeline or a subshell may not reach the commands after it.
+        (f"ENV UV_LINK_MODE=bogus\nRUN (export UV_LINK_MODE=copy); {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN export UV_LINK_MODE=copy | cat; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus"),
         # An ARG with no default and no --build-arg expands to "", which uv refuses for a switch.
         (f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":6: ENV UV_NO_CACHE= is not a value uv takes"),
         (f"ARG MODE\nENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", None),

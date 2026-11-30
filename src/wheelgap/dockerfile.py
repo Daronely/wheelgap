@@ -3345,6 +3345,8 @@ class _RunReader:
         def settle(name: str, value: str | None, exported: bool, conditional: str | None) -> None:
             if conditional and _uv_value_problem(name, value) is None:
                 return  # it may not run: a value uv refuses counts, but one it takes replaces nothing
+            if value is None and _uv_value_problem(name, run_values.get(name, shell_values.get(name))) is not None:
+                return  # a value wheelgap can't tell may be the refused one passed on
             if exported or allexport or name in run_values or name in self.uv_names:
                 run_values[name] = value
                 run_unset.discard(name)
@@ -3528,8 +3530,13 @@ class _RunReader:
             if isinstance(detail, _Install):
                 if detail.uv:
                     uv_installs.append(detail)
-                    sees = {**run_values, **prefix}
-                    detail.uv_run = frozenset(sees) | (run_unset - prefix.keys())
+                    sees = dict(run_values)
+                    for name, value in prefix.items():
+                        # A value wheelgap can't tell keeps a refused one: it may be that value passed on.
+                        if value is not None or _uv_value_problem(name, sees.get(name)) is None:
+                            sees[name] = value
+                    # Only a known value or an unset replaces the ENV's: an unknown one may pass a refused one on.
+                    detail.uv_run = frozenset(n for n, v in sees.items() if v is not None) | (run_unset - prefix.keys())
                     value_problems += [
                         problem
                         for name, value in sees.items()
