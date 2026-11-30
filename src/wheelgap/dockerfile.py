@@ -2128,7 +2128,8 @@ _ARITHMETIC_ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<
 _SETTING_BUILTINS = ("export", "declare", "typeset", "readonly", "local")
 # The options of bash's setting builtins that set a value as written (`export -p NAME=value` sets it in bash, though
 # dash only prints): any other (`declare -u`, `-i`, `-l`, `-n`, `export -n`) may change or hide the value.
-_PLAIN_SETTING_OPTIONS = {"export": {"p"}, "readonly": {"p"}, "declare": set("xrpg"), "typeset": set("xrpg")}
+# bash's `declare -p` / `typeset -p` only print, even with NAME=value operands: `p` isn't plain for them.
+_PLAIN_SETTING_OPTIONS = {"export": {"p"}, "readonly": {"p"}, "declare": set("xrg"), "typeset": set("xrg")}
 # POSIX special builtins (2.14): a NAME=value before one stays set in the shell after it (dash, ash, bash --posix).
 _SPECIAL_BUILTINS = (
     ":",
@@ -3545,10 +3546,11 @@ class _RunReader:
                 not bash and not wrappers and bool(words) and words[0].exact and words[0].text in _SPECIAL_BUILTINS
             )
             # Whether this command can change the shell's variables. `env`, `sudo`, `nice`, `nohup` and `exec` run a
-            # program, so `env NAME=value;` or `sudo export NAME=value` sets nothing; dash has no `declare` or
+            # program, so `env NAME=value;` or `sudo export NAME=value` sets nothing; but `exec` with no command is a
+            # special builtin, and a NAME=value before it stays in the shell. dash has no `declare` or
             # `typeset`, and `local` fails outside a function. Such a command's values can still be refused (it may
             # be another shell than wheelgap thinks), but they replace nothing.
-            shell_wrapped = any(w in ("sudo", "exec", "nice", "nohup", "env") for w in wrappers)
+            shell_wrapped = any(w in ("sudo", "nice", "nohup", "env") or (w == "exec" and words) for w in wrappers)
             changes = not shell_wrapped and not (
                 builtin and (words[0].text == "local" or (words[0].text in ("declare", "typeset") and not bash))
             )

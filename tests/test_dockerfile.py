@@ -6023,6 +6023,13 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         (f"ENV UV_LINK_MODE=bogus\nRUN declare -x UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
         (f"ENV UV_LINK_MODE=bogus\nRUN local UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
         (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN declare -x UV_LINK_MODE=copy; {_UV_PIP}\n", None),
+        # bash's `declare -p` / `typeset -p` only print, even with NAME=value operands.
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN declare -p UV_LINK_MODE=copy; {_UV_PIP}\n", "ENV UV_LINK_MODE=bogus is"),
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN declare -xp UV_LINK_MODE=copy; {_UV_PIP}\n", "ENV UV_LINK_MODE=bogus is"),
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN typeset -p UV_LINK_MODE=copy; {_UV_PIP}\n", "ENV UV_LINK_MODE=bogus is"),
+        # `exec` with no command is a special builtin: a NAME=value before it stays in the shell.
+        (f"RUN UV_LINK_MODE=bogus exec; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy exec /bin/true; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
         # dash's `export -p` and `readonly -p` only print: they set nothing. bash's `export -p NAME=value` sets it.
         (f"ENV UV_LINK_MODE=bogus\nRUN export -p UV_LINK_MODE=copy && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
         (f"ENV UV_LINK_MODE=bogus\nRUN readonly -p UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
