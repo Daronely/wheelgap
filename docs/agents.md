@@ -18,7 +18,7 @@ follows the open [Agent Skills](https://agentskills.io/) format.
 
 On Claude Code 2.1.275 or later, `/plugin install wheelgap --marketplace wheelgap/wheelgap` does both in one step.
 
-**Codex, Cursor, GitHub Copilot and others:** copy
+**Codex, Cursor, GitHub Copilot and others:** run `npx skills add wheelgap/wheelgap`, or copy
 [`integrations/claude-code/skills/check-wheels/`](https://github.com/wheelgap/wheelgap/tree/main/integrations/claude-code/skills/check-wheels)
 into your project's `.agents/skills/` folder.
 

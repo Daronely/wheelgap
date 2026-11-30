@@ -2215,6 +2215,8 @@ def test_server_json_matches_the_package_version():
     server = json.loads((Path(__file__).parent.parent / "server.json").read_text(encoding="utf-8"))
     assert server["version"] == __version__
     assert [p["version"] for p in server["packages"]] == [__version__]
+    plugin = Path(__file__).parent.parent / "integrations" / "claude-code" / ".claude-plugin" / "plugin.json"
+    assert json.loads(plugin.read_text(encoding="utf-8"))["version"] == __version__  # read by the plugin directory
 
 
 def with_token(message: dict, token: object) -> dict:
