@@ -2705,8 +2705,6 @@ _UV_FLAG_SETTINGS = {
     "UV_COMPILE_BYTECODE": "--compile-bytecode",
     "UV_BREAK_SYSTEM_PACKAGES": "--break-system-packages",
 }
-# `${NAME:-word}`: NAME's value, or the word when NAME is unset or empty.
-_DEFAULTED_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):-[^}$]+\}", re.ASCII)
 # uv reads its number settings as unset when empty (parse_integer_environment_variable); its switches refuse "".
 _UV_EMPTY_UNSET = frozenset(
     ("UV_HTTP_TIMEOUT", "UV_HTTP_RETRIES", "UV_CONCURRENT_DOWNLOADS", "UV_CONCURRENT_BUILDS", "UV_CONCURRENT_INSTALLS")
@@ -2999,13 +2997,6 @@ def _uv_reads(name: str, install: _Install) -> bool:
         and not (install.sync and name in _UV_PIP_ONLY)
         and _UV_FLAG_SETTINGS.get(name) not in install.uv_flags
     )
-
-
-def _never_passed_on(written: str, name: str) -> bool:
-    """Whether an ENV value of `name` that wheelgap can't resolve can't be an earlier value of `name` passed on, nor
-    empty: every variable in it is another one's, with a default for when that one is unset or empty
-    (`${MODE:-copy}`)."""
-    return "$" in written and "$" not in _DEFAULTED_RE.sub("", written) and name not in _DEFAULTED_RE.findall(written)
 
 
 @dataclass
@@ -5586,16 +5577,9 @@ def _dockerfile_requirements(
                         seen = None if "$" in expanded else expanded
                     if (problem := _uv_value_problem(name, seen)) is not None:
                         uv_value_errors[name] = f"line {number}: {keyword} {problem}"
-                    elif name not in reader.ambiguous and (
-                        seen is not None
-                        or (
-                            written is not None
-                            and _never_passed_on(written, name)
-                            and not any(other in before for other in _DEFAULTED_RE.findall(written))
-                        )
-                    ):
+                    elif seen is not None and name not in reader.ambiguous:
                         uv_value_errors.pop(name, None)  # a later value uv takes replaces the refused one
-                    # Any other unknown value keeps an earlier refusal: it may be that value passed on, or empty.
+                    # An unknown value keeps an earlier refusal: it may be that value passed on.
                     if name == "UV_SYSTEM_PYTHON":
                         uv_system = name not in reader.ambiguous and (seen or "").lower() in _UV_TRUE
         elif keyword == "RUN":

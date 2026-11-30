@@ -3144,7 +3144,7 @@ def test_cli_dockerfile_inputs_uv_sync_pin_must_be_checked(
         ("3.12", "ENV UV_PYTHON_DOWNLOADS=NEVER", True),
         ("3.12", "ARG UV_PYTHON_DOWNLOADS=never", True),
         ("3.12", "ARG DL=never\nENV UV_PYTHON_DOWNLOADS=$DL", True),
-        ("3.12", "ARG DL\nENV UV_PYTHON_DOWNLOADS=$DL", True),
+        ("3.12", "ARG DL=$OTHER\nENV UV_PYTHON_DOWNLOADS=$DL", True),  # a value wheelgap can't tell
         ("3.12", "ENV UV_PYTHON_DOWNLOADS=never\nENV MSG=hello\\ world", True),
         ("3.13t", "--no-python-downloads", True),
         ("3.12", "RUN UV_PYTHON_DOWNLOADS=never", True),
@@ -5925,16 +5925,6 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         (f"ENV UV_LINK_MODE=bogus\nRUN unset UV_LINK_MODE && {_UV_PIP}\n", None),
         (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy echo hi && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
         (f"ENV UV_LINK_MODE=bogus\nRUN true || unset UV_LINK_MODE; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
-        # A default for an unset or empty variable doesn't pass the refused value on.
-        (f"ENV UV_LINK_MODE=bogus\nENV UV_LINK_MODE=${{MODE:-copy}}\nRUN {_UV_PIP}\n", None),
-        (
-            f"ARG MODE=x\nENV UV_LINK_MODE=bogus\nENV UV_LINK_MODE=${{MODE:-copy}}\nRUN {_UV_PIP}\n",
-            ":6: ENV UV_LINK_MODE",
-        ),
-        (
-            f"ENV UV_LINK_MODE=bogus\nENV UV_LINK_MODE=${{UV_LINK_MODE:-copy}}\nRUN {_UV_PIP}\n",
-            ":5: ENV UV_LINK_MODE=bogus is not",
-        ),
         # An ARG with no default and no --build-arg expands to "", which uv refuses for a switch.
         (f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":6: ENV UV_NO_CACHE= is not a value uv takes"),
         (f"ARG MODE\nENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", None),
