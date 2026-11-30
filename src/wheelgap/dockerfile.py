@@ -3473,7 +3473,7 @@ class _RunReader:
             prefix: dict[str, str | None] = {}
             builtin = bool(words) and words[0].exact and words[0].text in _SETTING_BUILTINS
             # Before a POSIX special builtin (`:`, `eval`, `set`...) a NAME=value stays set in the shell.
-            special = bool(words) and words[0].exact and words[0].text in _SPECIAL_BUILTINS
+            special_builtin = bool(words) and words[0].exact and words[0].text in _SPECIAL_BUILTINS
             named: list[str] = []
             if builtin:
                 found, named, unknown = _named_variables(words)
@@ -3501,7 +3501,7 @@ class _RunReader:
                     risky_setting = name
                 if name in _UV_VALUES:
                     given = value.text if value.exact else None
-                    if words and not builtin and not special and position < prefixed:
+                    if words and not builtin and not special_builtin and position < prefixed:
                         prefix[name] = given
                     else:
                         settle(name, given, builtin and position >= prefixed, conditional)
