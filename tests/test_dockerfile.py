@@ -5922,10 +5922,12 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         (f"RUN export UV_LINK_MODE; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
         (f"RUN declare -x UV_LINK_MODE; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
         (f"RUN export UV_LINK_MODE; unset UV_LINK_MODE; UV_LINK_MODE=bogus; {_UV_PIP}\n", None),
-        # Before a special builtin a NAME=value stays set in the shell.
+        # Before a special builtin a NAME=value stays set in the shell, and bash as /bin/sh (Fedora, RHEL) exports it.
         (f"ENV UV_LINK_MODE=copy\nRUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", ":6: UV_LINK_MODE=bogus is not"),
         (f"RUN UV_LINK_MODE=bogus export UV_LINK_MODE; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
-        (f"RUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", None),
+        (f"RUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"RUN UV_LINK_MODE=bogus set -e; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"{_BASH}RUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", None),  # bash outside POSIX mode drops it
         (f"RUN set -a; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
         (f"ENV UV_LINK_MODE=copy\nRUN UV_LINK_MODE=bogus; {_UV_PIP}\n", ":6: UV_LINK_MODE=bogus is not"),
         (f"RUN if true; then export UV_LINK_MODE=bogus; fi; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
@@ -5944,9 +5946,40 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         # A value uv takes in a pipeline or a subshell may not reach the commands after it.
         (f"ENV UV_LINK_MODE=bogus\nRUN (export UV_LINK_MODE=copy); {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
         (f"ENV UV_LINK_MODE=bogus\nRUN export UV_LINK_MODE=copy | cat; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus"),
-        # An ARG with no default and no --build-arg expands to "", which uv refuses for a switch.
+        # `for`, `read`, `getopts`, `${NAME:=…}` and `$((…))` set a value too: a value uv takes before isn't credited.
+        (
+            "ENV UV_LINK_MODE=bogus\n"
+            f"RUN export UV_LINK_MODE=copy; for UV_LINK_MODE in symlnk; do :; done; {_UV_PIP}\n",
+            ":6: UV_LINK_MODE=symlnk is not a value uv takes",
+        ),
+        (f"ENV UV_LINK_MODE=copy\nRUN for UV_LINK_MODE in bogus; do :; done; {_UV_PIP}\n", ":6: UV_LINK_MODE=bogus is"),
+        (
+            f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; read UV_LINK_MODE < f; {_UV_PIP}\n",
+            ":5: ENV UV_LINK_MODE=bogus",
+        ),
+        (
+            f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; if true; then read UV_LINK_MODE < f; fi; {_UV_PIP}\n",
+            ":5: ENV UV_LINK_MODE=bogus is not",
+        ),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; getopts a UV_LINK_MODE; {_UV_PIP}\n", "getopts"),
+        (
+            f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; : $((UV_LINK_MODE=1)); {_UV_PIP}\n",
+            ":5: ENV UV_LINK_MODE=bo",
+        ),
+        (f"RUN export UV_LINK_MODE; : ${{UV_LINK_MODE:=bogus}}; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (
+            f"RUN unset UV_LINK_MODE; : ${{UV_LINK_MODE:=bogus}}; export UV_LINK_MODE; {_UV_PIP}\n",
+            ":5: UV_LINK_MODE=bogus is not",
+        ),
+        (f"RUN : ${{UV_LINK_MODE:=copy}}; {_UV_PIP}\n", None),
+        # An ARG with no default and no --build-arg expands to "", which uv refuses for a switch, and so does a value
+        # made from it: an ARG's default, or an ENV that passes it on.
         (f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":6: ENV UV_NO_CACHE= is not a value uv takes"),
         (f"ARG MODE\nENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", None),
+        (f"ARG MODE\nARG UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":6: ARG UV_NO_CACHE= is not a value uv takes"),
+        (f"ARG MODE\nENV M2=$MODE\nENV UV_NO_CACHE=${{M2}}\nRUN {_UV_PIP}\n", ":7: ENV UV_NO_CACHE= is not"),
+        (f"ARG MODE\nENV UV_NO_CACHE=1$MODE\nRUN {_UV_PIP}\n", None),
+        (f"ARG MODE=1\nARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", None),  # the first value stays
         # A prefix before a special builtin stays set only in a POSIX shell: not in bash, or after `command`.
         (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy : && {_UV_PIP}\n", None),
         (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy : && {_UV_PIP}\n", ":6: ENV UV_LINK_MODE=bogus is not"),
@@ -5972,6 +6005,46 @@ def test_dockerfile_requirements_reads_uv_setting_values_edges(tmp_path, body, e
     else:
         with pytest.raises(DockerfileError, match=error):
             _inputs(tmp_path, _UV + body)
+
+
+_FINAL = f"WORKDIR /app\nCOPY requirements.txt .\n{_UV}"
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "error"),
+    [
+        # A stage built FROM another may keep the parent's ARGs or not, by BuildKit version: a value made from one is
+        # checked as "" and as the parent's value.
+        (
+            f"FROM python:3.13 AS base\nARG MODE=1\nFROM base\n{_FINAL}"
+            f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n",
+            ":8:",
+        ),
+        (f"FROM python:3.13 AS base\nARG MODE=1\nFROM base\n{_FINAL}ENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":7:"),
+        (f"FROM python:3.13 AS base\nARG MODE=x\nFROM base\n{_FINAL}ENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", ":7:"),
+        (f"FROM python:3.13 AS base\nARG MODE=7\nFROM base\n{_FINAL}ENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", None),
+        (
+            f"FROM python:3.13 AS base\nENV MODE=1\nFROM base\n{_FINAL}"
+            f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n",
+            None,
+        ),
+        (f"FROM python:3.13 AS base\nARG MODE\nFROM base\n{_FINAL}ENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":7:"),
+        # A stage the final one doesn't build on sets nothing for it.
+        (
+            f"FROM python:3.13 AS b\nARG MODE=1\nFROM python:3.13\n{_FINAL}"
+            f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n",
+            ":8:",
+        ),
+        # /bin/sh is bash on RHEL's images: it exports a NAME=value before a special builtin.
+        (f"FROM registry.access.redhat.com/ubi9/python-311\n{_FINAL}RUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", ":5:"),
+    ],
+)
+def test_dockerfile_requirements_reads_uv_setting_values_across_stages(tmp_path, dockerfile, error):
+    if error is None:
+        assert _inputs(tmp_path, dockerfile, head="")[0] == [dockerfile.count("\n")]
+    else:
+        with pytest.raises(DockerfileError, match=f"{error} .*is not a value uv takes"):
+            _inputs(tmp_path, dockerfile, head="")
 
 
 @pytest.mark.parametrize(
