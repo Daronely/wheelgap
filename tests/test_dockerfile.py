@@ -6029,6 +6029,9 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN typeset -p UV_LINK_MODE=copy; {_UV_PIP}\n", "ENV UV_LINK_MODE=bogus is"),
         # `exec` with no command is a special builtin: a NAME=value before it stays in the shell.
         (f"RUN UV_LINK_MODE=bogus exec; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        # After `command` or `builtin`, `exec` is an ordinary builtin: the value doesn't stay.
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy command exec; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy builtin exec; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
         (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy exec /bin/true; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
         # dash's `export -p` and `readonly -p` only print: they set nothing. bash's `export -p NAME=value` sets it.
         (f"ENV UV_LINK_MODE=bogus\nRUN export -p UV_LINK_MODE=copy && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),

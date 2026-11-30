@@ -3547,10 +3547,14 @@ class _RunReader:
             )
             # Whether this command can change the shell's variables. `env`, `sudo`, `nice`, `nohup` and `exec` run a
             # program, so `env NAME=value;` or `sudo export NAME=value` sets nothing; but `exec` with no command is a
-            # special builtin, and a NAME=value before it stays in the shell. dash has no `declare` or
+            # special builtin, and a NAME=value before it stays in the shell (not after `command` or `builtin`, which
+            # make it an ordinary one, or `builtin`, which dash doesn't have). dash has no `declare` or
             # `typeset`, and `local` fails outside a function. Such a command's values can still be refused (it may
             # be another shell than wheelgap thinks), but they replace nothing.
-            shell_wrapped = any(w in ("sudo", "nice", "nohup", "env") or (w == "exec" and words) for w in wrappers)
+            shell_wrapped = any(
+                w in ("sudo", "nice", "nohup", "env") or (w == "exec" and (words or i > 0))
+                for i, w in enumerate(wrappers)
+            )
             changes = not shell_wrapped and not (
                 builtin and (words[0].text == "local" or (words[0].text in ("declare", "typeset") and not bash))
             )
