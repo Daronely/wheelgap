@@ -5915,6 +5915,14 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         (f"RUN UV_LINK_MODE=bogus; {_UV_PIP}\n", None),
         (f"RUN export UV_LINK_MODE=bogus && {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
         (f"RUN UV_LINK_MODE=bogus; export UV_LINK_MODE; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        # `export NAME` before the value marks it exported, so the later bare assignment reaches uv.
+        (f"RUN export UV_LINK_MODE; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (f"RUN declare -x UV_LINK_MODE; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (f"RUN export UV_LINK_MODE; unset UV_LINK_MODE; UV_LINK_MODE=bogus; {_UV_PIP}\n", None),
+        # Before a special builtin a NAME=value stays set in the shell.
+        (f"ENV UV_LINK_MODE=copy\nRUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", ":6: UV_LINK_MODE=bogus is not"),
+        (f"RUN UV_LINK_MODE=bogus export UV_LINK_MODE; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (f"RUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", None),
         (f"RUN set -a; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
         (f"ENV UV_LINK_MODE=copy\nRUN UV_LINK_MODE=bogus; {_UV_PIP}\n", ":6: UV_LINK_MODE=bogus is not"),
         (f"RUN if true; then export UV_LINK_MODE=bogus; fi; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),

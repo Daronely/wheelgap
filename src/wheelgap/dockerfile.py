@@ -2125,6 +2125,23 @@ _ARITHMETIC_RE = re.compile(r"\(\((.*?)\)\)", re.DOTALL)
 _ARITHMETIC_ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)", re.ASCII)
 # Builtins that set or export the variables they name: `export NAME=value`, `export NAME`, `declare -x NAME`...
 _SETTING_BUILTINS = ("export", "declare", "typeset", "readonly", "local")
+# POSIX special builtins (2.14): a NAME=value before one stays set in the shell after it (dash, ash, bash --posix).
+_SPECIAL_BUILTINS = (
+    ":",
+    ".",
+    "eval",
+    "set",
+    "shift",
+    "trap",
+    "times",
+    "unset",
+    "export",
+    "readonly",
+    "break",
+    "continue",
+    "exit",
+    "return",
+)
 
 
 def _named_variables(words: Sequence[_Word]) -> tuple[list[tuple[str, _Word]], list[str], str | None]:
@@ -3340,6 +3357,8 @@ class _RunReader:
         shell_values: dict[str, str | None] = {}
         run_unset: set[str] = set()
         allexport = False  # `set -a`: every variable set after it is exported
+        # `export NAME` with no value marks NAME exported, so a value set after it reaches uv too.
+        exported_names: set[str] = set()
         value_problems: list[str] = []  # values uv refuses, on a uv command that reads them
 
         def settle(name: str, value: str | None, exported: bool, conditional: str | None) -> None:
@@ -3347,7 +3366,7 @@ class _RunReader:
                 return  # it may not run: a value uv refuses counts, but one it takes replaces nothing
             if value is None and _uv_value_problem(name, run_values.get(name, shell_values.get(name))) is not None:
                 return  # a value wheelgap can't tell may be the refused one passed on
-            if exported or allexport or name in run_values or name in self.uv_names:
+            if exported or allexport or name in exported_names or name in run_values or name in self.uv_names:
                 run_values[name] = value
                 run_unset.discard(name)
                 shell_values.pop(name, None)
@@ -3453,6 +3472,8 @@ class _RunReader:
             prefixed = len(assigns)  # `NAME=value command`: for that command alone
             prefix: dict[str, str | None] = {}
             builtin = bool(words) and words[0].exact and words[0].text in _SETTING_BUILTINS
+            # Before a POSIX special builtin (`:`, `eval`, `set`...) a NAME=value stays set in the shell.
+            special = bool(words) and words[0].exact and words[0].text in _SPECIAL_BUILTINS
             named: list[str] = []
             if builtin:
                 found, named, unknown = _named_variables(words)
@@ -3471,6 +3492,8 @@ class _RunReader:
                     risky_setting = name
                 if builtin and name in shell_values:  # `export NAME` of a shell variable set before
                     settle(name, shell_values[name], True, conditional)
+                if builtin and name in _UV_VALUES:  # even in a branch: it may run, and a refused value then counts
+                    exported_names.add(name)
             for position, (name, value) in enumerate(assigns):
                 if name.startswith("UV_"):
                     uv_settings.add(name)
@@ -3478,7 +3501,7 @@ class _RunReader:
                     risky_setting = name
                 if name in _UV_VALUES:
                     given = value.text if value.exact else None
-                    if words and not builtin and position < prefixed:
+                    if words and not builtin and not special and position < prefixed:
                         prefix[name] = given
                     else:
                         settle(name, given, builtin and position >= prefixed, conditional)
@@ -3501,6 +3524,7 @@ class _RunReader:
                         if name in _UV_VALUES:
                             run_values.pop(name, None)
                             shell_values.pop(name, None)
+                            exported_names.discard(name)
                             run_unset.add(name)
             if (
                 words
