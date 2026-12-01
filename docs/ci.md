@@ -104,7 +104,7 @@ jobs:
 ```
 
 - `args` must then start with the lockfile's path, followed only by what `wheelgap diff` takes: `-p`, `-t`,
-  `--glibc`, `--musl`, `--macos`, `--distro`, `--ios` and `--android-api`; anything else exits 2. The step exits 1 when something
+  `--glibc`, `--musl`, `--macos`, `--distro`, `--ios`, `--android-api` and `--dockerfile`; anything else exits 2. The step exits 1 when something
   got worse and 0 when nothing did, but only when `wheelgap diff`'s exit code and its report agree; anything else, such
   as bad input or a run that printed no report, exits 2.
 - The lockfile must exist on both sides: one the pull request adds exits 2. A requirements file that includes others
@@ -209,6 +209,13 @@ On each run of a pull request:
   ([behind a missing package](diff.md#behind-missing)), doesn't fail it either: the summary names those packages per
   target, in a collapsed list, with the package they're behind, and a comment is only marked **Resolved.** when no
   such gap is left either.
+- **It catches a move to a new Python.** A base image bump (`python:3.14-slim` → `3.15-slim`) or a
+  `.python-version` bump changes no lockfile, but every package with no wheel for the new Python then builds from
+  source. With `--dockerfile` in `args` (`args: uv.lock --dockerfile Dockerfile`), or without `-p` for a project
+  whose `.python-version` says where it runs, each side is checked on its own Python and image, and a package that
+  loses its wheel in the move counts as worse ([how](diff.md#python-moves)). The summary says what the change moved
+  from and to. With `-p`, both sides run on the Pythons you list, so a move isn't seen. In 7 real breaks from Dependabot
+  and Renovate Python bumps (Sept to Nov 2026), this flags the packages the failing build couldn't compile in each one.
 - **It says how to fix each one.** `fix: true` (the default) runs `wheelgap diff --fix`, which works out each listed
   gap's way out exactly as [`wheelgap uv.lock --fix`](cli.md#fix) would for the pull request's lockfile: an upgrade to
   the nearest newer official release with the wheel first (with what to run, and whether your own requirement allows

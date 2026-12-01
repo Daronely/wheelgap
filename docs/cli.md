@@ -2,7 +2,7 @@
 
 ```text
 wheelgap [OPTIONS] [INPUT ...]
-wheelgap diff [-p VER] [-t PLATFORM] [--glibc X.Y] [--musl X.Y] [--distro NAME] [--macos X.Y] [--json] [--deps] OLD NEW
+wheelgap diff [-p VER] [-t PLATFORM] [--glibc X.Y] [--musl X.Y] [--distro NAME] [--macos X.Y] [--dockerfile PATH] [--json] [--deps] [--fix] OLD NEW
 wheelgap mcp            (or wheelgap-mcp)
 ```
 

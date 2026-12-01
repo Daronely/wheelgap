@@ -18,6 +18,39 @@ each lockfile with `wheelgap --index-url` instead. For the same reason, `index-u
 current directory's with `--deps`: the main command would check those packages on that index, and 0.13.0's diff
 checked PyPI instead without a word. Check each lockfile with `wheelgap` there.
 
+## When the change moves to another Python {#python-moves}
+
+A pull request can break the install without touching the lockfile: a base image bump from `python:3.14-alpine` to
+`python:3.15-alpine`, or a `.python-version` that moves from 3.14 to 3.15. Every package with no wheel for the new
+Python then builds from source. So without `-p`, each side is checked on the Python it runs on:
+
+- its image's, with `--dockerfile` (the old side's copy is `PATH` at the `OLD` input's git ref, so with
+  `origin/main:uv.lock` it's `origin/main:Dockerfile`);
+- else its own `python` in `[tool.wheelgap]`, else its own `.python-version`. For a `REF:PATH` input, the
+  `pyproject.toml` and `.python-version` beside `PATH` at that ref are read, so a change to them counts;
+- else the other side's (a side with none of these runs where the other does), else the running Python.
+
+When the two sides differ, the new side's targets are compared with the old side's: each new Python with the same
+Python on the old side, else with the old side's newest one (3.15 with 3.14, 3.14t with 3.14), and an image that moved
+from Alpine to Debian compares its one platform with the old one. A package that had a wheel on the old Python and
+has none on the new one counts as worse:
+
+```
+$ wheelgap diff origin/main:uv.lock uv.lock --dockerfile Dockerfile
+python:3.14.8-alpine → python:3.15.0-alpine (from the Dockerfile):
+pydantic-core (via fastapi) 2.46.5
+  musl-x86_64: ✓ → ● source
+selectolax 0.4.13
+  musl-x86_64: ✓ → ● source
+2 packages got worse.
+```
+
+That's axsddlr/vlrggapi#232, a Dependabot bump that failed its Docker build on exactly those two packages. `--json`
+adds an `interpreter` key with each side's `pythons`, where they came `from` and its `image`; `targets` are the new
+side's. If the new Python is one the new lockfile's `requires-python` leaves out, that target isn't compared and the
+note says `uv sync` there fails. An old Dockerfile wheelgap can't read (`FROM ubuntu`), or one the change adds, is a
+note, and that side runs on the new image. With `-p`, both sides run on the Pythons given, as before.
+
 ## Comparing two package versions
 
 To compare a package's whole dependency tree between two releases without a lockfile, give two pinned specs and
@@ -39,7 +72,7 @@ it couldn't read is `unknown`, as in a lockfile.
 | --- | --- |
 | `OLD` | the lockfile before the change: a file, a directory, or git's `REF:PATH`; with `--deps`, a pinned `name==1.2` |
 | `NEW` | the lockfile after the change, in the same forms |
-| `-p`, `--python VER` | target Python, repeatable (default: `python` in `[tool.wheelgap]`, else `.python-version`, else the running Python); `next` and `next-t` work too |
+| `-p`, `--python VER` | target Python for both sides, repeatable (default: each side's own `python` in `[tool.wheelgap]`, else its `.python-version`, else the running Python; see [below](#python-moves)); `next` and `next-t` work too |
 | `-t`, `--target PLATFORM` | target platform, repeatable |
 | `--glibc X.Y` | glibc version for `linux-*` targets (default: 2.36), e.g. `--glibc 2.28` for RHEL 8 |
 | `--musl X.Y` | musl version for `musl-*` targets (default: 1.2) |
@@ -47,14 +80,16 @@ it couldn't read is `unknown`, as in a lockfile.
 | `--macos X.Y` | minimum macOS for `macos-*` targets (default: 14.0) |
 | `--ios X.Y` | minimum iOS for `ios-*` targets (default: 13.0) |
 | `--android-api N` | minimum Android API level for `android-*` targets (default: 24) |
+| `--dockerfile PATH` | take each side's Python, platform and glibc or musl from this Dockerfile's final image, as the main command's [`--dockerfile`](cli.md#dockerfile) does: the new side's from `PATH`, the old side's from `PATH` at the `OLD` input's git ref ([below](#python-moves)); `-p` and `-t` still win |
+| `--old-dockerfile PATH` | with `--dockerfile`, the old side's Dockerfile when `OLD` isn't a `REF:PATH` |
 | `--json` | print one JSON object instead of the text report |
 | `--deps` | `OLD` and `NEW` are pinned releases: resolve and compare their whole trees ([above](#comparing-two-package-versions)) |
 | `--fix` | also say how to fix each listed gap, as the main command's [`--fix`](cli.md#fix) does ([below](#fix)); not with `--deps` |
 
-The same `-p` and `-t` apply to both lockfiles. `wheelgap diff` reads `[tool.wheelgap]` (`python`, `targets`, `glibc`,
-`musl`, `distro`, `macos`, `ios`, `android-api`), `[tool.uv] required-environments` and `.python-version` from the
-`NEW` input's project directory only, never `OLD`'s, with command-line flags winning over them just as in the main
-command. For a `REF:PATH` input that's the folder of `PATH` in the current directory's working tree, not the copy at
+The same `-p` and `-t` apply to both lockfiles. `wheelgap diff` reads `[tool.wheelgap]` (`targets`, `glibc`,
+`musl`, `distro`, `macos`, `ios`, `android-api`) and `[tool.uv] required-environments` from the `NEW` input's project
+directory only, never `OLD`'s, with command-line flags winning over them just as in the main command. Without `-p`,
+each side's Python comes from its own project ([below](#python-moves)). For a `REF:PATH` input that's the folder of `PATH` in the current directory's working tree, not the copy at
 `REF`, so uncommitted settings apply; with `--deps`, it's the current directory. Keys `diff` doesn't use yet (`ignore`,
 `advisory`, `groups`, ...) are accepted and ignored. `--advisory` doesn't work with `wheelgap diff` yet.
 
