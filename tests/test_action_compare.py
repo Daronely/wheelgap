@@ -1038,8 +1038,8 @@ def test_a_move_to_a_python_the_lock_leaves_out_is_said_as_a_move(tmp_path, caps
     assert ac.main([*argv, "--base", "main", "--markdown", str(tmp_path / "r.md")]) == 0
     log = capsys.readouterr().out.splitlines()
     assert (
-        "::warning::wheelgap: This change moves to Python 3.15, which the new lockfile's requires-python leaves out, "
-        "so installing it there fails. The job summary has the details."
+        "::warning::wheelgap: This change moves to Python 3.15, which the new lockfile isn't made for, so installing "
+        "it there fails. The job summary has the details."
     ) in log
     assert not any("drops" in line for line in log)
     text = (tmp_path / "r.md").read_text(encoding="utf-8")

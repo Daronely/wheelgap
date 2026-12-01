@@ -30,10 +30,12 @@ Python then builds from source. So without `-p`, each side is checked on the Pyt
   `pyproject.toml` and `.python-version` beside `PATH` at that ref are read, so a change to them counts;
 - else the other side's (a side with none of these runs where the other does), else the running Python.
 
-When the two sides differ, the new side's targets are compared with the old side's: each new Python with the same
-Python on the old side, else with the old side's newest one (3.15 with 3.14, 3.14t with 3.14), and an image that moved
-from Alpine to Debian compares its one platform with the old one. A package that had a wheel on the old Python and
-has none on the new one counts as worse:
+When the two sides differ, each new target is compared with an old one. The platform: the same one, else the same
+architecture across a change of libc (an image moved from Debian to Alpine compares `musl-x86_64` with `linux-x86_64`).
+The Python: the same one, else the old side's newest of the same kind (3.15 with 3.14, 3.15t with 3.14t; a GIL Python
+isn't compared with a free-threaded one, which often lacks wheels the GIL build has), else the newest of the other kind
+(3.14t with 3.14). The order of `.python-version`'s lines doesn't matter. A package that had a wheel on the old
+Python and has none on the new one counts as worse:
 
 ```
 $ wheelgap diff origin/main:uv.lock uv.lock --dockerfile Dockerfile
@@ -48,8 +50,10 @@ selectolax 0.4.13
 That's axsddlr/vlrggapi#232, a Dependabot bump that failed its Docker build on exactly those two packages. `--json`
 adds an `interpreter` key with each side's `pythons`, where they came `from` and its `image`; `targets` are the new
 side's. If the new Python is one the new lockfile's `requires-python` leaves out, that target isn't compared and the
-note says `uv sync` there fails. An old Dockerfile wheelgap can't read (`FROM ubuntu`), or one the change adds, is a
-note, and that side runs on the new image. With `-p`, both sides run on the Pythons given, as before.
+note says `uv sync` there fails (for a pdm.lock, `pdm install`); like a dropped Python, that's a warning, not a failure.
+An old Dockerfile wheelgap can't read (`FROM ubuntu`), or one the change adds, is a note, and that side runs on the new
+image; so is an old `[tool.wheelgap]` table that doesn't parse. A `.python-version` is read beside the lockfile only,
+as the main command reads it. With `-p`, both sides run on the Pythons given, as before.
 
 ## Comparing two package versions
 
@@ -80,7 +84,7 @@ it couldn't read is `unknown`, as in a lockfile.
 | `--macos X.Y` | minimum macOS for `macos-*` targets (default: 14.0) |
 | `--ios X.Y` | minimum iOS for `ios-*` targets (default: 13.0) |
 | `--android-api N` | minimum Android API level for `android-*` targets (default: 24) |
-| `--dockerfile PATH` | take each side's Python, platform and glibc or musl from this Dockerfile's final image, as the main command's [`--dockerfile`](cli.md#dockerfile) does: the new side's from `PATH`, the old side's from `PATH` at the `OLD` input's git ref ([below](#python-moves)); `-p` and `-t` still win |
+| `--dockerfile PATH` | take each side's Python, platform and glibc or musl from this Dockerfile's final image, read as the main command's [`--dockerfile`](cli.md#dockerfile) reads it (with each global `ARG`'s default; there's no `--build-arg` here, and an image the new side can't read is an error even with `-p` and `-t`): the new side's from `PATH`, the old side's from `PATH` at the `OLD` input's git ref ([below](#python-moves)); `-p` and `-t` still win |
 | `--old-dockerfile PATH` | with `--dockerfile`, the old side's Dockerfile when `OLD` isn't a `REF:PATH` |
 | `--json` | print one JSON object instead of the text report |
 | `--deps` | `OLD` and `NEW` are pinned releases: resolve and compare their whole trees ([above](#comparing-two-package-versions)) |

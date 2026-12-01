@@ -2067,3 +2067,122 @@ def test_diff_move_to_a_python_the_lock_leaves_out(fake_pypi, tmp_path, monkeypa
         "(>=3.12, <3.14) leaves out, so installing the new lock there fails (uv sync refuses a lock on a Python "
         "outside its requires-python). Not compared: linux-x86_64"
     ) in err
+
+
+# The PR #903 review's cases.
+
+
+@needs_git
+def test_diff_a_gil_python_is_compared_with_the_old_gil_one(fake_pypi, tmp_path, monkeypatch, capsys):
+    # A 3.14 wheel and no 3.14t one: 3.15 compared with 3.14t would read source → source and hide the gap.
+    monkeypatch.setitem(
+        FAKE_INDEX, "gilonly", {"1.0": ["gilonly-1.0-cp314-cp314-manylinux_2_17_x86_64.whl", "gilonly-1.0.tar.gz"]}
+    )
+    interpreter_repo(
+        tmp_path,
+        monkeypatch,
+        {"requirements.txt": "gilonly==1.0\n", ".python-version": "3.14\n3.14t\n"},
+        {".python-version": "3.15\n3.15t\n"},
+    )
+    assert main(["HEAD:requirements.txt", "requirements.txt", "-t", "linux-x86_64"]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "Python 3.14, 3.14t → 3.15, 3.15t (from .python-version):",
+        "gilonly 1.0",
+        "  3.15 linux-x86_64: ✓ → ● source",
+        "1 package got worse.",
+    ]
+
+
+@needs_git
+def test_diff_debian_to_alpine_pairs_each_architecture(fake_pypi, tmp_path, monkeypatch, capsys):
+    interpreter_repo(
+        tmp_path,
+        monkeypatch,
+        {"requirements.txt": REQS, "Dockerfile": "FROM python:3.13-slim\n"},
+        {"Dockerfile": "FROM python:3.13-alpine\n"},
+    )
+    args = ["HEAD:requirements.txt", "requirements.txt", "--dockerfile", "Dockerfile"]
+    assert main([*args, "-t", "linux/amd64", "-t", "linux/arm64", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["not_compared"] == []
+    assert data["worse"][0]["name"] == "fastlib"
+    assert data["worse"][0]["targets"] == {"musl-x86_64": {"old_status": "wheel", "new_status": "source"}}
+
+
+@needs_git
+def test_diff_unpaired_target_has_its_own_note(fake_pypi, tmp_path, monkeypatch, capsys):
+    # The old side's image has one platform, the new side's -t two: win-amd64 has nothing to compare with.
+    interpreter_repo(
+        tmp_path,
+        monkeypatch,
+        {"requirements.txt": REQS, "Dockerfile": "FROM python:3.13-slim\n"},
+        {"Dockerfile": "FROM python:3.14-slim\n"},
+    )
+    assert main(["HEAD:requirements.txt", "requirements.txt", "--dockerfile", "Dockerfile", "--json"]) == 1
+    capsys.readouterr()
+    from wheelgap.diff import Report, not_compared_notes
+
+    report = Report(
+        not_compared=[{"target": "win-amd64", "sides": ["old"], "python": "3.14", "reason": "r", "unpaired": True}]
+    )
+    assert not_compared_notes(report) == [
+        "didn't compare win-amd64: the old side has no target on that platform to compare with, so nothing there "
+        "counts as worse"
+    ]
+
+
+@needs_git
+def test_diff_reordered_python_version_is_not_a_move(fake_pypi, tmp_path, monkeypatch, capsys):
+    interpreter_repo(
+        tmp_path,
+        monkeypatch,
+        {"requirements.txt": REQS, ".python-version": "3.13\n3.14\n"},
+        {".python-version": "3.14\n3.13\n"},
+    )
+    assert main(["HEAD:requirements.txt", "requirements.txt", "-t", "linux-x86_64", "--json"]) == 0
+    assert "interpreter" not in json.loads(capsys.readouterr().out)
+
+
+@needs_git
+def test_diff_old_sides_broken_wheelgap_table_is_a_note(fake_pypi, tmp_path, monkeypatch, capsys):
+    interpreter_repo(
+        tmp_path,
+        monkeypatch,
+        {"requirements.txt": REQS, "pyproject.toml": '[tool.wheelgap]\npython = ""\n'},
+        {"pyproject.toml": "[tool.wheelgap]\n"},
+    )
+    assert main(["HEAD:requirements.txt", "requirements.txt", "-p", "3.13", "-t", "linux-x86_64"]) == 0
+    assert main(["HEAD:requirements.txt", "requirements.txt", "-t", "linux-x86_64"]) == 0
+    out, err = capsys.readouterr()
+    assert "wheelgap: note: the old side's [tool.wheelgap] isn't read (" in err
+
+
+def _pdm_sides(fixtures, tmp_path, sides):
+    text = (fixtures / "pdmtargets" / "pdm.lock").read_text(encoding="utf-8")
+    for side, python, widen in sides:
+        (tmp_path / side).mkdir()
+        lock = text
+        if widen:
+            lock = lock.replace('"==3.13.*"', '">=3.13"').replace(
+                'marker = "python_version == \\"3.13\\""', 'marker = "python_version >= \\"3.13\\""'
+            )
+        (tmp_path / side / "pdm.lock").write_text(lock, encoding="utf-8")
+        (tmp_path / side / ".python-version").write_text(python + "\n")
+    return [str(tmp_path / "old" / "pdm.lock"), str(tmp_path / "new" / "pdm.lock")]
+
+
+def test_diff_pdm_lock_widened_with_a_move_is_compared(fake_pypi, fixtures, tmp_path, capsys):
+    paths = _pdm_sides(fixtures, tmp_path, [("old", "3.13", False), ("new", "3.14", True)])
+    assert main([*paths, "-t", "linux-x86_64", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["not_compared"] == []
+    assert data["worse"]
+
+
+def test_diff_pdm_lock_unchanged_with_a_move_is_said_as_a_move(fake_pypi, fixtures, tmp_path, capsys):
+    paths = _pdm_sides(fixtures, tmp_path, [("old", "3.13", False), ("new", "3.14", False)])
+    assert main([*paths, "-t", "linux-x86_64", "--json"]) == 0
+    out, err = capsys.readouterr()
+    (entry,) = json.loads(out)["not_compared"]
+    assert entry["sides"] == ["new"] and entry["moved"] is True
+    assert "pdm install refuses a lock none of whose targets take the Python" in err

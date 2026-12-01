@@ -562,23 +562,39 @@ def _pdm_pythons(entries: list[dict]) -> str:
 
 
 def pdm_not_covered(
-    locked: list[list[dict]], targets: list[Target], ranges: list[str | None] | None = None
+    locked: list[list[dict]],
+    targets: list[Target],
+    ranges: list[str | None] | None = None,
+    old_of: dict[Target, Target] | None = None,
 ) -> dict[Target, dict]:
     """not_covered for pdm.lock sides: the targets whose Python none of a side's `[[metadata.targets]]` takes, on any
     platform (`locked` is each side's targets, empty for a side that isn't a pdm.lock or records none). As for a
     uv.lock's requires-python, `pdm install` refuses the lock there, so its gaps there aren't the change's; diff leaves
     the target out, with a note, rather than refusing the run as the main command does. A Python only some patch
     releases of which a target takes (pdm_python_value None) isn't left out here: the check says it can't tell.
-    `ranges`: each side's requires-python when it isn't a pdm.lock (a uv.lock's), for the reason's "old: ..."."""
+    `ranges`: each side's requires-python when it isn't a pdm.lock (a uv.lock's), for the reason's "old: ...".
+    `old_of` (pair_targets): the old side is judged on its own target, as in not_covered()."""
     out: dict[Target, dict] = {}
     for t in targets:
+        was = (old_of or {}).get(t, t)
         sides = [
             i
             for i, entries in enumerate(locked)
             if entries
-            and not any(pdm_python_value(entry.get("requires_python", ""), t) is not False for entry in entries)
+            and (i == 1 or old_of is None or t in old_of)
+            and not any(
+                pdm_python_value(entry.get("requires_python", ""), t if i == 1 else was) is not False
+                for entry in entries
+            )
         ]
         if not sides:
+            continue
+        if sides == [1] and was.python != t.python:  # the change moved to a Python the new lock's targets leave out
+            reason = (
+                f"the new side runs Python {t.python} (the old one {was.python}), which the new lockfile's "
+                f"`pdm lock` targets ({_pdm_pythons(locked[1])}) leave out"
+            )
+            out[t] = {"sides": ["new"], "python": t.python, "reason": reason, "moved": True}
             continue
         if sides == [1]:
             old = _pdm_pythons(locked[0]) if locked[0] else (ranges or [None])[0] or "any"
@@ -594,7 +610,7 @@ def pdm_not_covered(
         out[t] = {
             "sides": [SIDES[i] for i in sides],
             "python": t.python,
-            "reason": f"{locked_for}, which leaves out Python {t.python}",
+            "reason": f"{locked_for}, which leaves out Python {was.python if sides == [0] else t.python}",
         }
     return out
 
@@ -623,8 +639,11 @@ def not_compared_notes(report: Report) -> list[str]:
     dropped: dict[tuple[str, str], list[str]] = {}
     other: dict[str, list[str]] = {}
     moved: dict[str, list[str]] = {}
+    unpaired: list[str] = []
     for entry in report.not_compared:
-        if entry.get("moved"):
+        if entry.get("unpaired"):
+            unpaired.append(entry["target"])
+        elif entry.get("moved"):
             moved.setdefault(entry["reason"], []).append(entry["target"])
         elif entry["sides"] == ["new"]:
             dropped.setdefault((entry["python"], entry["reason"]), []).append(entry["target"])
@@ -641,10 +660,20 @@ def not_compared_notes(report: Report) -> list[str]:
         for (python, reason), labels in dropped.items()
     ]
     notes += [
-        f"{reason}, so installing the new lock there fails (uv sync refuses a lock on a Python outside its "
-        f"requires-python). Not compared: {', '.join(labels)}"
+        f"{reason}, so installing the new lock there fails ("
+        + (
+            "pdm install refuses a lock none of whose targets take the Python"
+            if "`pdm lock` targets" in reason
+            else "uv sync refuses a lock on a Python outside its requires-python"
+        )
+        + f"). Not compared: {', '.join(labels)}"
         for reason, labels in moved.items()
     ]
+    if unpaired:
+        notes.append(
+            f"didn't compare {', '.join(unpaired)}: the old side has no target on that platform to compare with, so "
+            "nothing there counts as worse"
+        )
     if other:
         reasons = "; ".join(f"{', '.join(labels)}: {reason}" for reason, labels in other.items())
         notes.append(
@@ -1110,7 +1139,12 @@ def project_python(path: str) -> SideSetting:
     .python-version (as the main command reads them for that input)."""
     pyproject = find_pyproject([path])
     if pyproject is not None:
-        python = load_config(pyproject).get("python")
+        try:
+            python = load_config(pyproject).get("python")
+        except (SourceError, tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
+            # Only the old side's Python is wanted from it: a table the change fixes mustn't fail the check.
+            print(f"wheelgap: note: the old side's [tool.wheelgap] isn't read ({e})", file=sys.stderr)
+            python = None
         if python:
             return SideSetting(list(python), "[tool.wheelgap] python")
     versions = read_python_version(project_dir([path]))
@@ -1172,22 +1206,35 @@ def side_targets(
     return out
 
 
+def _arch(platform: str) -> str:
+    """A Linux platform's architecture whatever its libc (`linux-x86_64` and `musl-x86_64` are both `x86_64`), so an
+    image that moved between Debian and Alpine pairs its targets; any other platform is itself."""
+    family, _, arch = platform.partition("-")
+    return f"linux:{arch}" if family in ("linux", "musl") else platform
+
+
 def pair_targets(new: list[Target], old: list[Target]) -> dict[Target, Target]:
-    """For each new target, the old target it's compared with: the same platform at the same Python, else at the old
-    side's newest Python, so a move from 3.14 to 3.15 (or to 3.14t) compares each package's 3.15 status with its 3.14
-    one. When each side has one platform (an image moved from Alpine to Debian), that one. A new target with no old
-    one to compare with is left out of the comparison (see compare()'s `skip`)."""
+    """For each new target, the old target it's compared with.
 
-    def newest(t: Target) -> tuple[int, int, bool]:
-        return t.major, t.minor, t.freethreaded
+    The platform: the same one, else the same architecture across a change of libc (an image moved from Debian to
+    Alpine: musl-x86_64 with linux-x86_64), else, when each side has one platform, that one. The Python: the same one,
+    else the old side's newest of the same kind (a GIL Python with a GIL one, a free-threaded one with a free-threaded
+    one: many packages have a 3.14 wheel and no 3.14t one, so 3.15 compared with 3.14t would hide their gaps), else the
+    newest of the other kind (3.14t with 3.14). A new target with no old one is left out of the comparison."""
 
-    across = len({t.platform for t in old}) == 1 and len({t.platform for t in new}) == 1
+    def newest(t: Target) -> tuple[int, int]:
+        return t.major, t.minor
+
+    one = len({t.platform for t in old}) == 1 and len({t.platform for t in new}) == 1
     out = {}
     for t in new:
-        same = [o for o in old if o.platform == t.platform or across]
-        if same:
-            exact = [o for o in same if newest(o) == newest(t)]
-            out[t] = exact[0] if exact else max(same, key=newest)
+        same = [o for o in old if o.platform == t.platform]
+        same = same or [o for o in old if _arch(o.platform) == _arch(t.platform)] or (list(old) if one else [])
+        if not same:
+            continue
+        exact = [o for o in same if (o.major, o.minor, o.freethreaded) == (t.major, t.minor, t.freethreaded)]
+        kind = [o for o in same if o.freethreaded == t.freethreaded]
+        out[t] = exact[0] if exact else max(kind or same, key=newest)
     return out
 
 
@@ -1449,7 +1496,7 @@ def _main(argv: list[str] | None, prog: str) -> int:
                             if side.image is not None:
                                 side.where = "the Dockerfile"
                     targets, old_targets = side_targets(args, config, platforms, [new_set, old_set], {**apple_android})
-                    if old_targets != targets:
+                    if set(old_targets) != set(targets):  # the order of .python-version's lines isn't a move
                         old_of = pair_targets(targets, old_targets)
                         interpreter = {
                             name: {
@@ -1476,6 +1523,7 @@ def _main(argv: list[str] | None, prog: str) -> int:
                     [_pdm_lock_targets(Path(path)) for path, _ in read],
                     targets,
                     [_lock_python_range(Path(path)) for path, _ in read],
+                    old_of,
                 )
                 if old_of is not None:
                     # A new target with no old one to compare with isn't compared (pair_targets).
@@ -1485,6 +1533,7 @@ def _main(argv: list[str] | None, prog: str) -> int:
                                 "sides": ["old"],
                                 "python": t.python,
                                 "reason": f"the old side has no target like {t.label(True)} to compare it with",
+                                "unpaired": True,
                             }
                 checked = [t for t in targets if t not in pdm_skip]
                 for side_index, (path, ref) in enumerate(read):

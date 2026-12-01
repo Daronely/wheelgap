@@ -355,11 +355,14 @@ def not_compared_lines(data: dict) -> list[str]:
     drops: dict[tuple[str, str], list[str]] = {}
     other: dict[str, list[str]] = {}
     moves: dict[str, list[str]] = {}
+    unpaired: list[str] = []
     for entry in data.get("not_compared", []):
         if dropped(entry):
             drops.setdefault((str(entry.get("python", "?")), entry["reason"]), []).append(entry["target"])
         elif moved(entry):
             moves.setdefault(entry["reason"], []).append(entry["target"])
+        elif entry.get("unpaired") is True:
+            unpaired.append(entry["target"])
         else:
             other.setdefault(entry["reason"], []).append(entry["target"])
     out = [
@@ -372,6 +375,11 @@ def not_compared_lines(data: dict) -> list[str]:
         f"new lock there now fails. Not compared: {names(targets)}; the drop doesn't count as worse.</p>"
         for (python, reason), targets in drops.items()
     ]
+    if unpaired:
+        out.append(
+            f"<p>Not compared: {names(unpaired)}. The base side has no target on that platform to compare with, so "
+            "nothing there counts as worse.</p>"
+        )
     for reason, targets in other.items():
         out.append(
             f"<p>Not compared: {names(targets)}. {code(reason, MAX_MESSAGE)}: a lock isn't made for a Python outside "
@@ -722,8 +730,8 @@ def run(args: argparse.Namespace) -> int:
         # As for a dropped Python: fixed text and a checked version only.
         what = f"Python {python}" if PYTHON.fullmatch(python) else "a new target Python"
         print(
-            f"::warning::wheelgap: This change moves to {what}, which the new lockfile's requires-python leaves out, "
-            "so installing it there fails. The job summary has the details."
+            f"::warning::wheelgap: This change moves to {what}, which the new lockfile isn't made for, so installing "
+            "it there fails. The job summary has the details."
         )
     for python in dropped_pythons(data):
         # A workflow command on purpose, so it can't be missed: fixed text and a version checked to be one, never
