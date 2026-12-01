@@ -26,8 +26,9 @@ Python then builds from source. So without `-p`, each side is checked on the Pyt
 
 - its image's, with `--dockerfile` (the old side's copy is `PATH` at the `OLD` input's git ref, so with
   `origin/main:uv.lock` it's `origin/main:Dockerfile`);
-- else its own `python` in `[tool.wheelgap]`, else its own `.python-version`. For a `REF:PATH` input, the
-  `pyproject.toml` and `.python-version` beside `PATH` at that ref are read, so a change to them counts;
+- else its own `python` in `[tool.wheelgap]`, else its own `.python-version`. For an `OLD` `REF:PATH` input, the
+  `pyproject.toml` and `.python-version` beside `PATH` at that ref are read, so a change to them counts; the new side's
+  come from the working tree, even for a `REF:PATH` `NEW` input ([#909](https://github.com/wheelgap/wheelgap/issues/909));
 - else the other side's (a side with none of these runs where the other does), else the running Python. That last
   one is said in a note, and `--json` adds `running_python` with its version, since it may not be where the project
   runs: the Action's `compare-to` gate then stops with an error rather than pass on the runner's Python.

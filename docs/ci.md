@@ -220,10 +220,10 @@ On each run of a pull request:
 - **It catches a move to a new Python.** A base image bump (`python:3.14-slim` → `3.15-slim`) or a
   `.python-version` bump changes no lockfile, but every package with no wheel for the new Python then builds from
   source. With `--dockerfile` in `args` (`args: uv.lock --dockerfile Dockerfile`), or without `-p` for a project
-  whose `.python-version` says where it runs, each side is checked on its own Python and image, and a package that
+  whose `.python-version` or `[tool.wheelgap]` `python` says where it runs, each side is checked on its own Python and image, and a package that
   loses its wheel in the move counts as worse ([how](diff.md#python-moves)). The summary says what the change moved
-  from and to. With `-p`, both sides run on the Pythons you list, so a move isn't seen. In 7 real breaks from Dependabot
-  and Renovate Python bumps (Sept to Nov 2026), this flags the packages the failing build couldn't compile in each one.
+  from and to. With `-p`, both sides run on the Pythons you list, so a move isn't seen. In 7 real breaks from Python bumps
+  (Sept to Nov 2026, 6 of them from Dependabot or Renovate), this flags the packages the failing build couldn't compile in each one.
 - **It says how to fix each one.** `fix: true` (the default) runs `wheelgap diff --fix`, which works out each listed
   gap's way out exactly as [`wheelgap uv.lock --fix`](cli.md#fix) would for the pull request's lockfile: an upgrade to
   the nearest newer official release with the wheel first (with what to run, and whether your own requirement allows
