@@ -285,6 +285,8 @@ def test_the_comment_payload_fits_github(tmp_path, capsys):
         (json.dumps(diff_report()), 2, "doesn't match its report"),  # a valid report, but exit 2
         (json.dumps(diff_report(worse=[worse_entry()])), 2, "doesn't match its report"),
         (json.dumps(diff_report()), 3, "doesn't match its report"),
+        # Neither side named a Python, so the runner's own was checked: never a pass (#870).
+        (json.dumps({**diff_report(), "running_python": "3.12"}), 0, "no Python to check"),
     ],
 )
 def test_errors_and_disagreements_never_pass(tmp_path, capsys, content, code, says):

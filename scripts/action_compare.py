@@ -428,6 +428,15 @@ def load(path: str, exit_code: int) -> tuple[dict | None, str]:
         return None, f"{diff} couldn't compare them: {code(data['error'].get('message', '?'), MAX_MESSAGE)}"
     if not _valid(data):
         return None, f"{diff} exited {int(exit_code)} and printed something other than its report."
+    if "running_python" in data:
+        # Neither side named a Python, so the runner's own was checked: a pass would say nothing about where the
+        # project runs, and a Python bump would go unseen (#870). Fixed text only; the version isn't quoted.
+        return None, (
+            "no Python to check: <code>args</code> has no <code>-p</code> or <code>--dockerfile</code>, and "
+            "wheelgap found no Python it can read in a <code>.python-version</code> beside the lockfile or in "
+            "<code>python</code> under <code>[tool.wheelgap]</code>, so only the runner's own Python would be "
+            "checked. Add one of those (<code>-p 3.13</code> is the quickest)."
+        )
     listed = bool(data["worse"] or data["new"])
     if exit_code not in (0, 1) or listed != (exit_code == 1):
         return None, f"{diff} exited {int(exit_code)}, which doesn't match its report, so neither is trusted."

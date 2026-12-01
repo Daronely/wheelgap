@@ -28,7 +28,9 @@ Python then builds from source. So without `-p`, each side is checked on the Pyt
   `origin/main:uv.lock` it's `origin/main:Dockerfile`);
 - else its own `python` in `[tool.wheelgap]`, else its own `.python-version`. For a `REF:PATH` input, the
   `pyproject.toml` and `.python-version` beside `PATH` at that ref are read, so a change to them counts;
-- else the other side's (a side with none of these runs where the other does), else the running Python.
+- else the other side's (a side with none of these runs where the other does), else the running Python. That last
+  one is said in a note, and `--json` adds `running_python` with its version, since it may not be where the project
+  runs: the Action's `compare-to` gate then stops with an error rather than pass on the runner's Python.
 
 When the two sides differ, each new target is compared with an old one. The platform: the same one, else the same
 architecture across a change of libc (an image moved from Debian to Alpine compares `musl-x86_64` with `linux-x86_64`).

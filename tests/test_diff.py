@@ -1924,6 +1924,49 @@ def test_diff_explicit_python_keeps_one_python_for_both_sides(fake_pypi, tmp_pat
 
 
 @needs_git
+def test_diff_with_no_python_anywhere_says_it_used_the_running_one(fake_pypi, tmp_path, monkeypatch, capsys):
+    # No -p, --dockerfile, [tool.wheelgap] python or .python-version on either side: both run on wheelgap's own
+    # Python, which the Action must not pass off as the project's (#870's workflow, without -p).
+    import wheelgap.api
+    import wheelgap.diff
+
+    monkeypatch.setattr(wheelgap.diff, "running_python", lambda: "3.13")
+    monkeypatch.setattr(wheelgap.api, "running_python", lambda: "3.13")
+    interpreter_repo(tmp_path, monkeypatch, {"requirements.txt": REQS}, {"requirements.txt": REQS})
+    assert main(["HEAD:requirements.txt", "requirements.txt", "-t", "linux-x86_64", "--json"]) == 0
+    out, err = capsys.readouterr()
+    data = json.loads(out)
+    assert data["running_python"] == "3.13"
+    assert "neither side names a Python" in err and "3.13" in err
+
+
+@needs_git
+@pytest.mark.parametrize(
+    ("old_files", "new_files", "args"),
+    [
+        ({"requirements.txt": REQS, ".python-version": "3.13\n"}, {}, []),  # the old side names one
+        ({"requirements.txt": REQS}, {".python-version": "3.13\n"}, []),  # the new side names one
+        ({"requirements.txt": REQS}, {}, ["-p", "3.13"]),  # -p
+        ({"requirements.txt": REQS, "Dockerfile": "FROM python:3.13-slim\n"}, {}, ["--dockerfile", "Dockerfile"]),
+        # Only the old side's [tool.wheelgap] names one (the change removed it): the new side runs where the old did.
+        (
+            {"requirements.txt": REQS, "pyproject.toml": '[tool.wheelgap]\npython = ["3.13"]\n'},
+            {"pyproject.toml": "[tool.wheelgap]\n"},
+            [],
+        ),
+    ],
+)
+def test_diff_with_a_python_named_somewhere_has_no_running_python(
+    fake_pypi, tmp_path, monkeypatch, capsys, old_files, new_files, args
+):
+    interpreter_repo(tmp_path, monkeypatch, old_files, new_files)
+    assert main(["HEAD:requirements.txt", "requirements.txt", "-t", "linux-x86_64", "--json", *args]) == 0
+    out, err = capsys.readouterr()
+    assert "running_python" not in json.loads(out)
+    assert "neither side names a Python" not in err
+
+
+@needs_git
 def test_diff_unchanged_python_stays_quiet(fake_pypi, tmp_path, monkeypatch, capsys):
     interpreter_repo(
         tmp_path,
