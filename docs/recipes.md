@@ -68,7 +68,7 @@ jobs:
           fetch-depth: 0
       - uses: wheelgap/wheelgap@v0.15.0
         with:
-          args: uv.lock -t linux-x86_64,musl-aarch64  # the Python comes from .python-version
+          args: uv.lock -t linux-x86_64,musl-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base
 ```
 

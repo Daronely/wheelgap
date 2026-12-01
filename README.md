@@ -201,7 +201,7 @@ jobs:
           persist-credentials: false
       - uses: wheelgap/wheelgap@v0.15.0
         with:
-          args: uv.lock -t linux-x86_64,linux-aarch64  # your lockfile and platforms
+          args: uv.lock -t linux-x86_64,linux-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base  # fail only on gaps this pull request adds or makes worse
           comment: true  # one comment when something got worse, edited on later pushes
 ```

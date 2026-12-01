@@ -1947,6 +1947,13 @@ def test_diff_with_no_python_anywhere_says_it_used_the_running_one(fake_pypi, tm
         ({"requirements.txt": REQS, ".python-version": "3.13\n"}, {}, []),  # the old side names one
         ({"requirements.txt": REQS}, {".python-version": "3.13\n"}, []),  # the new side names one
         ({"requirements.txt": REQS}, {}, ["-p", "3.13"]),  # -p
+        ({"requirements.txt": REQS, "Dockerfile": "FROM python:3.13-slim\n"}, {}, ["--dockerfile", "Dockerfile"]),
+        # Only the old side's [tool.wheelgap] names one (the change removed it): the new side runs where the old did.
+        (
+            {"requirements.txt": REQS, "pyproject.toml": '[tool.wheelgap]\npython = ["3.13"]\n'},
+            {"pyproject.toml": "[tool.wheelgap]\n"},
+            [],
+        ),
     ],
 )
 def test_diff_with_a_python_named_somewhere_has_no_running_python(

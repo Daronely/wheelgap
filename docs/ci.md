@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - uses: wheelgap/wheelgap@v0.15.0
         with:
-          args: uv.lock -t linux-x86_64,linux-aarch64  # your lockfile and platforms; the Python comes from .python-version
+          args: uv.lock -t linux-x86_64,linux-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base  # fail only on gaps this pull request adds or makes worse
           comment: true  # one comment when something got worse, edited on later pushes
 ```
@@ -103,7 +103,7 @@ jobs:
           persist-credentials: false
       - uses: wheelgap/wheelgap@v0.15.0
         with:
-          args: uv.lock -t linux-x86_64,linux-aarch64,musl-aarch64  # the Python comes from .python-version
+          args: uv.lock -t linux-x86_64,linux-aarch64,musl-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base
           comment: true
 ```
@@ -169,7 +169,7 @@ summary for the comparison, and can comment on the pull request.
     fetch-depth: 0  # so git can read the base branch's lockfile
 - uses: wheelgap/wheelgap@v0.15.0
   with:
-    args: diff origin/${{ github.base_ref }}:uv.lock uv.lock -t linux-x86_64,linux-aarch64
+    args: diff origin/${{ github.base_ref }}:uv.lock uv.lock -p 3.13 -t linux-x86_64,linux-aarch64
     summary: "false"
 ```
 
@@ -200,6 +200,9 @@ jobs:
           compare-to: base
           comment: true
 ```
+
+To also watch an upcoming Python (`-p 3.15` before you move to it), add a plain check with `-p` alongside the gate:
+the gate checks where the project runs now.
 
 On each run of a pull request:
 
