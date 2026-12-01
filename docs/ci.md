@@ -1,8 +1,9 @@
 # CI
 
 Run wheelgap in CI so a dependency bump that drops a platform's wheels fails the pull request, not the release build.
-Always pass `-p` and `-t` (or set them in [`[tool.wheelgap]`](configuration.md)): otherwise the CI runner's own
-Python is checked.
+Always say which Python and platforms you ship to: otherwise the CI runner's own Python is checked. For the pull request
+gate, let the Python come from the project (a `.python-version`, `python` in [`[tool.wheelgap]`](configuration.md), or
+`--dockerfile`), so a pull request that bumps it is checked on the new one; for a plain check, pass `-p` and `-t`.
 
 ## GitHub Action
 
@@ -25,7 +26,7 @@ jobs:
           persist-credentials: false
       - uses: wheelgap/wheelgap@v0.15.0
         with:
-          args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64  # your lockfile, Pythons and platforms
+          args: uv.lock -t linux-x86_64,linux-aarch64  # your lockfile and platforms; the Python comes from .python-version
           compare-to: base  # fail only on gaps this pull request adds or makes worse
           comment: true  # one comment when something got worse, edited on later pushes
 ```
@@ -41,8 +42,12 @@ checks passes with no comment. For a summary-only gate, drop `comment: true` and
 - `fetch-depth: 0` gives git the base branch's lockfile. Before 0.15.0, a private repository needs it with
   `persist-credentials: false`, which keeps the token out of the checkout: older versions can't fetch the base commit later
   without credentials ([below](#compare-to)).
-- `args` starts with the lockfile, then only `-p`, `-t` and the other target options ([below](#compare-to)). Pass
-  `-p` explicitly: otherwise the runner's own Python is checked.
+- `args` starts with the lockfile, then only `-t`, `--dockerfile` and the other target options ([below](#compare-to)).
+  Leave `-p` out: the Python then comes from the project, a `.python-version` beside the lockfile or `python` in
+  `[tool.wheelgap]`, so a pull request that bumps it is checked on the new Python. With a Dockerfile, use
+  `args: uv.lock --dockerfile Dockerfile` to follow its base image instead. With none of these, the step stops with
+  an error rather than check the runner's own Python. `-p` still works, but then both sides run on the Pythons you
+  list and a Python bump isn't seen.
 
 For ready-to-copy Dependabot and Renovate configurations, including their token and comment behavior, see [Using the CI gate with dependency bots](bots.md).
 
@@ -98,7 +103,7 @@ jobs:
           persist-credentials: false
       - uses: wheelgap/wheelgap@v0.15.0
         with:
-          args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,musl-aarch64
+          args: uv.lock -t linux-x86_64,linux-aarch64,musl-aarch64  # the Python comes from .python-version
           compare-to: base
           comment: true
 ```
@@ -164,7 +169,7 @@ summary for the comparison, and can comment on the pull request.
     fetch-depth: 0  # so git can read the base branch's lockfile
 - uses: wheelgap/wheelgap@v0.15.0
   with:
-    args: diff origin/${{ github.base_ref }}:uv.lock uv.lock -p 3.13 -t linux-x86_64,linux-aarch64
+    args: diff origin/${{ github.base_ref }}:uv.lock uv.lock -t linux-x86_64,linux-aarch64
     summary: "false"
 ```
 
@@ -191,7 +196,7 @@ jobs:
           persist-credentials: false
       - uses: wheelgap/wheelgap@v0.15.0
         with:
-          args: uv.lock -p 3.13 -p 3.15 -t linux-x86_64,linux-aarch64,win-arm64
+          args: uv.lock -t linux-x86_64,linux-aarch64,win-arm64  # or: uv.lock --dockerfile Dockerfile
           compare-to: base
           comment: true
 ```

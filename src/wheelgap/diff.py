@@ -487,6 +487,9 @@ class Report:
     # When the two sides run on different Pythons or images (#870): each side's `pythons`, where they came `from`, and
     # its `image` with --dockerfile. None when both sides are checked on the same targets.
     interpreter: dict | None = None
+    # The Python wheelgap runs on, when neither side named one (no -p, no --dockerfile, and no [tool.wheelgap] python
+    # or .python-version on either side): both were checked on it, which may not be where the project runs.
+    running_python: str | None = None
 
 
 SIDES = ("old", "new")
@@ -854,6 +857,8 @@ def json_report(report: Report, targets: list[Target], fixes: Fixes | None = Non
         "targets": [{"label": t.label(multi_py), "python": t.python, "platform": t.platform} for t in targets],
         # Only when the sides run on different Pythons or images (#870): `targets` are the new side's.
         **({"interpreter": report.interpreter} if report.interpreter else {}),
+        # Only when neither side named a Python, so both were checked on the one wheelgap runs on.
+        **({"running_python": report.running_python} if report.running_python else {}),
         "worse": report.worse,
         "new": report.new,
         "unchecked": report.unchecked,
@@ -1422,6 +1427,8 @@ def _main(argv: list[str] | None, prog: str) -> int:
         installed: dict[Target, dict[int, Parent]] | None = None  # the NEW side's, from add_skipped
         old_of: dict[Target, Target] | None = None  # the old side's own target for each new one (#870)
         interpreter: dict | None = None
+        # Neither side named a Python: no -p, no --dockerfile, no [tool.wheelgap] python or .python-version (#870).
+        fallback = not args.python and not pythons
         if args.deps:
             if (index_variable := origin.index_env()) is not None:
                 raise SourceError(
@@ -1498,6 +1505,7 @@ def _main(argv: list[str] | None, prog: str) -> int:
                             if side.image is not None:
                                 side.where = "the Dockerfile"
                     targets, old_targets = side_targets(args, config, platforms, [new_set, old_set], {**apple_android})
+                    fallback = fallback and not old_set.pythons and new_set.image is None and old_set.image is None
                     if set(old_targets) != set(targets):  # the order of .python-version's lines isn't a move
                         old_of = pair_targets(targets, old_targets)
                         interpreter = {
@@ -1578,6 +1586,13 @@ def _main(argv: list[str] | None, prog: str) -> int:
         behind_missing(sides[0], sides[1], sources[0], sources[1], targets, installed, old_of),
     )
     report.interpreter = interpreter
+    if fallback:
+        report.running_python = running_python()
+        print(
+            f"wheelgap: note: neither side names a Python (no -p, --dockerfile, [tool.wheelgap] python or "
+            f".python-version), so both are checked on the Python wheelgap runs on, {report.running_python}",
+            file=sys.stderr,
+        )
     fixes = None
     if args.fix:
         try:

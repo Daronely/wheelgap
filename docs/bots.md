@@ -41,7 +41,7 @@ jobs:
           persist-credentials: false
       - uses: wheelgap/wheelgap@v0.15.0
         with:
-          args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,win-arm64
+          args: uv.lock -t linux-x86_64,linux-aarch64,win-arm64  # the Python comes from .python-version
           compare-to: base
           comment: true
 ```

@@ -9,7 +9,9 @@ inputs:
   args:
     description: >
       Arguments passed to wheelgap, e.g. "uv.lock -p 3.13 -t linux-aarch64,musl-x86_64".
-      Pass -p explicitly: otherwise the runner's own Python version is assumed.
+      For a plain check, pass -p: otherwise the runner's own Python version is assumed. With compare-to, leave -p
+      out so a Python bump is caught: the Python then comes from .python-version, [tool.wheelgap] or --dockerfile,
+      and with none of those the step stops with an error.
     required: false
     default: ""
   summary:
