@@ -52,7 +52,7 @@ adds an `interpreter` key with each side's `pythons`, where they came `from` and
 side's. If the new Python is one the new lockfile's `requires-python` leaves out, that target isn't compared and the
 note says `uv sync` there fails (for a pdm.lock, `pdm install`); like a dropped Python, that's a warning, not a failure.
 An old Dockerfile wheelgap can't read (`FROM ubuntu`), or one the change adds, is a note, and that side runs on the new
-image; so is an old `[tool.wheelgap]` table that doesn't parse. A `.python-version` is read beside the lockfile only,
+image; so is an old `[tool.wheelgap]` table with a bad `python` value (that side then reads its `.python-version`). A `.python-version` is read beside the lockfile only,
 as the main command reads it. With `-p`, both sides run on the Pythons given, as before.
 
 ## Comparing two package versions

@@ -2157,6 +2157,20 @@ def test_diff_old_sides_broken_wheelgap_table_is_a_note(fake_pypi, tmp_path, mon
     assert "wheelgap: note: the old side's [tool.wheelgap] isn't read (" in err
 
 
+@needs_git
+def test_diff_old_sides_unparsable_python_value_is_a_note(fake_pypi, tmp_path, monkeypatch, capsys):
+    interpreter_repo(
+        tmp_path,
+        monkeypatch,
+        {"requirements.txt": REQS, "pyproject.toml": '[tool.wheelgap]\npython = ["banana"]\n'},
+        {"pyproject.toml": "[tool.wheelgap]\n"},
+    )
+    assert main(["HEAD:requirements.txt", "requirements.txt", "-t", "linux-x86_64"]) == 0
+    assert "wheelgap: note: the old side's [tool.wheelgap] isn't read (can't parse Python version 'banana'" in (
+        capsys.readouterr().err
+    )
+
+
 def _pdm_sides(fixtures, tmp_path, sides):
     text = (fixtures / "pdmtargets" / "pdm.lock").read_text(encoding="utf-8")
     for side, python, widen in sides:

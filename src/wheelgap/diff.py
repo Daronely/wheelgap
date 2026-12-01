@@ -1141,7 +1141,9 @@ def project_python(path: str) -> SideSetting:
     if pyproject is not None:
         try:
             python = load_config(pyproject).get("python")
-        except (SourceError, tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
+            if python:
+                make_targets(list(python), ["linux-x86_64"])  # a value -p would refuse: same note
+        except (SourceError, TargetError, tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
             # Only the old side's Python is wanted from it: a table the change fixes mustn't fail the check.
             print(f"wheelgap: note: the old side's [tool.wheelgap] isn't read ({e})", file=sys.stderr)
             python = None
