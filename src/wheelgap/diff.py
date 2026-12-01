@@ -513,20 +513,25 @@ def not_covered(
     `old_of` (pair_targets): when the sides run on different Pythons (#870), the old side's target for each new one;
     the old lock is then judged on its own Python. A new Python the lock leaves out is said as such: the change moved
     to a Python the lock wasn't made for, and `uv sync` there fails."""
+    # Each new target's own target on each side: the same one, or with `old_of`, the old side's.
+    own: list[dict[Target, Target]] = [
+        {t: t for t in targets} if old_of is None else {t: old_of[t] for t in targets if t in old_of},
+        {t: t for t in targets},
+    ]
     left_out: dict[Target, list[int]] = {}
     for i, source in enumerate(sources):
-        side = [t for t in targets if t in old_of] if i == 0 and old_of is not None else targets
-        outside = set(pythons_outside_lock(source, [old_of[t] for t in side] if i == 0 and old_of else side))
-        for t in side:
-            if (old_of[t] if i == 0 and old_of else t).python in outside:
+        outside = set(pythons_outside_lock(source, list(own[i].values())))
+        for t, side_target in own[i].items():
+            if side_target.python in outside:
                 left_out.setdefault(t, []).append(i)
     out = {}
     for t, sides in left_out.items():
         specs = {sources[i].requires_python for i in sides}
-        moved = old_of is not None and t in old_of and old_of[t].python != t.python
+        was = own[0].get(t, t)
+        moved = was.python != t.python
         if sides == [1] and moved:  # the change moved to a Python the new lock leaves out
             reason = (
-                f"the new side runs Python {t.python} (the old one {old_of[t].python}), which the new lockfile's "
+                f"the new side runs Python {t.python} (the old one {was.python}), which the new lockfile's "
                 f"requires-python ({sources[1].requires_python}) leaves out"
             )
             out[t] = {"sides": ["new"], "python": t.python, "reason": reason, "moved": True}
@@ -546,7 +551,7 @@ def not_covered(
             locked = " and ".join(
                 f"the {SIDES[i]} lockfile is locked for Python {sources[i].requires_python}" for i in sides
             )
-        python = t.python if not moved or sides != [0] else old_of[t].python
+        python = was.python if sides == [0] else t.python
         reason = f"{locked}, which leaves out Python {python}"
         out[t] = {"sides": [SIDES[i] for i in sides], "python": t.python, "reason": reason}
     return out
