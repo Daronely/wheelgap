@@ -3079,6 +3079,8 @@ def test_fix_uv_lock_held_back_parent_upgraded_with_it(
         (None, '\n[manifest.dependency-groups]\ndev = [{ name = "parentpkg", specifier = "==1.0" }]\n'),
         # uv uses requirements declared in [tool.uv] dependency-metadata for every release of it
         (None, '\n[[manifest.dependency-metadata]]\nname = "parentpkg"\nrequires-dist = ["childpkg==1.0"]\n'),
+        # ... and for another package, whose declared requirements may hold childpkg or parentpkg back unseen
+        (None, '\n[[manifest.dependency-metadata]]\nname = "otherpkg"\nrequires-dist = ["childpkg==1.0"]\n'),
     ],
 )
 def test_fix_uv_lock_held_back_parent_pinned_stays_held(

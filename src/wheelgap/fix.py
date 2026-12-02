@@ -202,8 +202,8 @@ def _movable(
     """A uv.lock (#687): whether every package holding a gap package back can be upgraded with it by name: each one
     is locked only from an index (not a path, a git repository or a URL, whose requirements upgrading doesn't change),
     nothing the project or the lock's [manifest] (requirements, dependency groups, constraints) writes for it bounds
-    it from above (see _caps), whatever its marker, no override replaces its requirement, no [manifest]
-    dependency-metadata declares its requirements (uv then uses them for every release), and no other locked
+    it from above (see _caps), whatever its marker, no override replaces its requirement, the lock's [manifest] has
+    no dependency-metadata at all (uv uses it instead of the requirements wheelgap reads), and no other locked
     package installed on `target` that names it requires an upper bound on it, or has requirements that can't be
     read. Anything unsure is not movable."""
     if source.kind != "uv" or source.uv_packages is None:
@@ -222,7 +222,9 @@ def _movable(
         # dependency groups (a [dependency-groups]-only root) are the project's own requirements too.
         manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
         declared = manifest.get("dependency-metadata", [])
-        if not isinstance(declared, list) or any(not isinstance(d, dict) or _key(d) == key for d in declared):
+        # Any declared metadata stays held: uv uses it in place of what wheelgap reads from PyPI for the holder or
+        # for any other package that requires the gap package or the holder, so a hold may hide there.
+        if not isinstance(declared, list) or declared:
             return False
         groups = manifest.get("dependency-groups", {})
         for listed in [manifest.get("requirements", []), *(groups.values() if isinstance(groups, dict) else [])]:

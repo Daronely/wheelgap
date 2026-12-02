@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `--fix` on a `uv.lock`: a gap package held back by another locked package's requirement (such as `pydantic-core`, which `pydantic` pins exactly) now gets the upgrade, with that package's name added to the same `uv lock --upgrade-package` command so uv can pick a release of it that lets the newer one in, instead of a "No fix yet" line. wheelgap doesn't look up that package's releases, so the "check that it's at least" text is the proof. It stays under "No fix yet" when that package isn't from an index, the project, the lock's `[manifest]` or another locked package (on any platform) bounds it from above, or another package that requires the gap package (on any platform) couldn't be read or leaves the newer release out (#914; thanks [@Franky100-pig](https://github.com/Franky100-pig) for the design).
+- `--fix` on a `uv.lock`: a gap package held back by another locked package's requirement (such as `pydantic-core`, which `pydantic` pins exactly) now gets the upgrade, with that package's name added to the same `uv lock --upgrade-package` command so uv can pick a release of it that lets the newer one in, instead of a "No fix yet" line. wheelgap doesn't look up that package's releases, so the "check that it's at least" text is the proof. It stays under "No fix yet" when that package isn't from an index, the project declares any `dependency-metadata`, the project, the lock's `[manifest]` or another locked package (on any platform) bounds it from above, or another package that requires the gap package (on any platform) couldn't be read or leaves the newer release out (#914; thanks [@Franky100-pig](https://github.com/Franky100-pig) for the design).
 
 ## 0.17.0 (2026-12-02)
 
