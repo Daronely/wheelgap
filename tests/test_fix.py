@@ -3162,3 +3162,22 @@ def test_fix_uv_lock_held_back_other_parent_unread_stays_held(
     _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
     assert (HELD_WIN in out) is held
     assert ("--upgrade-package childpkg --upgrade-package parentpkg" in out) is not held
+
+
+def test_fix_uv_lock_held_back_by_a_package_on_another_platform_stays_held(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch
+):
+    # #687: pkgy, installed only on Linux, pins childpkg==1.0. uv lock resolves for every platform at once, so
+    # upgrading parentpkg alone may not let childpkg 2.0 in on Windows either: the hold stays.
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    pkgy = (
+        '\n[[package]]\nname = "pkgy"\nversion = "0.1.0"\nsource = { directory = "libs/pkgy" }\n'
+        'dependencies = [{ name = "childpkg" }]\n\n[package.metadata]\n'
+        'requires-dist = [{ name = "childpkg", specifier = "==1.0" }]\n'
+    )
+    app_deps = '[{ name = "parentpkg" }, { name = "pkgy", marker = "sys_platform == \'linux\'" }]'
+    (tmp_path / "uv.lock").write_text(held_lock(app_deps=app_deps, app_requires=None, tail=pkgy), encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert HELD_WIN in out
+    assert "--upgrade-package parentpkg" not in out

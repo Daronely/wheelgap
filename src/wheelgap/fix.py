@@ -140,7 +140,7 @@ def plan(
                 and found is not None
                 and t in found.found
                 and _movable(source, blockers, t, parents)
-                and _parents_read(source, r.package.key, t, parents)
+                and _parents_read(source, r.package.key, t, parents, found.found[t], blockers)
             ):
                 # #687: in a uv.lock, a parent from an index that the project doesn't pin to one release goes into the
                 # same uv lock --upgrade-package command, and uv picks a release of it that lets the newer one in.
@@ -261,27 +261,47 @@ def _free_in_lock(source: Source, key: str, target: Target, parents: UvParents) 
     return True
 
 
-def _parents_read(source: Source, key: str, target: Target, parents: UvParents) -> bool:
-    """Whether every locked package installed on `target` that lists `key` among its dependencies had requirements
-    that could be read. UvParents.held_by skips one it can't read, so a gap held back by it as well as by a movable
-    parent would otherwise get an upgrade that can't land (#687): anything unsure stays under "No fix yet"."""
+def _parents_read(
+    source: Source, key: str, target: Target, parents: UvParents, version: str, holders: tuple[tuple[str, str], ...]
+) -> bool:
+    """Whether every other locked package that lists `key` among its dependencies, under any extra or marker, had
+    requirements that could be read, none of which leaves out `version`. UvParents.held_by names only the holds it is
+    sure of on `target`, so a gap also held back by an unread package, or by one installed only on another platform
+    (uv lock resolves for every platform at once, as _free_in_lock says), would otherwise get an upgrade that can't
+    land (#687): anything unsure stays under "No fix yet". The holders themselves are upgraded with it."""
     packages = source.uv_packages or []
     if len(packages) != len(source.packages):
         return False
-    for i in sorted(parents.installed(source, target)):
+    try:
+        wanted = Version(version)
+    except InvalidVersion:
+        return False
+    moving = {canonicalize_name(p) for p, _ in holders}
+    for i in range(len(packages)):
         p = packages[i]
         src, name = p.get("source"), p.get("name")
         if not isinstance(src, dict) or not isinstance(name, str):
             return False
-        if "editable" in src or "virtual" in src or canonicalize_name(name) == key:
+        if "editable" in src or "virtual" in src or canonicalize_name(name) in (key, *moving):
             continue
         listed = p.get("dependencies", [])
         edges = [d for d in listed if isinstance(d, dict)] if isinstance(listed, list) else []
         optional = p.get("optional-dependencies", {})
         for group in optional.values() if isinstance(optional, dict) else []:
             edges += [d for d in group if isinstance(d, dict)] if isinstance(group, list) else []
-        if any(_key(d) == key for d in edges) and parents._requires_of(source, i, target) is None:
+        if not any(_key(d) == key for d in edges):
+            continue
+        requires = parents._requires_of(source, i, target)
+        if requires is None:
             return False
+        for k, spec, _ in requires:
+            if k != key or not spec:
+                continue
+            try:
+                if not SpecifierSet(spec).contains(wanted, prereleases=True):
+                    return False
+            except InvalidSpecifier:
+                return False
     return True
 
 

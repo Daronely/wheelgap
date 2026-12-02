@@ -836,7 +836,8 @@ Following the usual output, say how to fix each gap cell (a package on a target,
    script's lock; a bare name, since uv applies `NAME==VERSION` to every Python the lock covers, then check it reached
    VERSION; when another locked package's requirement rules the release out, and that package comes from an index and
    nothing bounds it from above (no `<`, `<=`, `~=`, `==` or `===` in the project's requirements, the lock's
-   `[manifest]` or another locked package's requirements, and no override), its name goes into the same command, so
+   `[manifest]` or another locked package's requirements, and no override), and every other locked package that
+   requires the gap package, on any platform, could be read and lets VERSION in, its name goes into the same command, so
    uv picks a release of it that lets the newer one in; wheelgap doesn't look up that package's releases, so the
    check that the gap package reached VERSION is what proves it), the new pins for a requirements file, in the file whose line pins the package (a `-r` include's own file;
    for one that pins hashes, `pip-compile --upgrade-package NAME==VERSION` or `uv pip compile --upgrade-package
