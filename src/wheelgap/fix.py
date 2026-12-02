@@ -226,6 +226,10 @@ def _movable(
         # for any other package that requires the gap package or the holder, so a hold may hide there.
         if not isinstance(declared, list) or declared:
             return False
+        # An exclude-newer that reaches the holder may leave no release of it that lets the gap package in, and
+        # wheelgap doesn't look up the holder's releases or their upload times: anything unsure stays held.
+        if _cut_off(source, key):
+            return False
         groups = manifest.get("dependency-groups", {})
         for listed in [manifest.get("requirements", []), *(groups.values() if isinstance(groups, dict) else [])]:
             entries += (
@@ -240,6 +244,23 @@ def _movable(
         if parents is not None and not _free_in_lock(source, key, target, parents):
             return False
     return True
+
+
+def _cut_off(source: Source, key: str) -> bool:
+    """A uv.lock: whether its [options] give the package an exclude-newer (its own exclude-newer-package entry, unless
+    that is false, else exclude-newer-span or exclude-newer). Unreadable options count as one."""
+    options = source.uv_options
+    if options is None:
+        return False
+    if not isinstance(options, dict):
+        return True
+    per = options.get("exclude-newer-package", {})
+    if not isinstance(per, dict):
+        return True
+    named = {canonicalize_name(n): v for n, v in per.items() if isinstance(n, str)}
+    if key in named:
+        return named[key] is not False
+    return options.get("exclude-newer-span") is not None or options.get("exclude-newer") is not None
 
 
 def _free_in_lock(source: Source, key: str, target: Target, parents: UvParents) -> bool:
