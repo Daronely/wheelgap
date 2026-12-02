@@ -1,7 +1,7 @@
 [project]
 name = "wheelgap"
 version = "0.17.0"
-description = "Stop Python dependencies from compiling, and running their own build code, at install: find the packages with no wheel for your platforms, and the uv or pip settings that refuse every other build."
+description = "Stop Python dependencies from running their own build code at install: find the packages with no wheel for your platforms, and the uv or pip settings that refuse every other build."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

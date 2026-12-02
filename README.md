@@ -11,9 +11,9 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![good first issues](https://img.shields.io/github/issues/wheelgap/wheelgap/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/wheelgap/wheelgap/labels/good%20first%20issue)
 
-**Stop your Python dependencies from compiling, and running their own build code, when you install them.**
+**Stop your Python dependencies from running their own build code when you install them.**
 
-When a package has no prebuilt wheel for your platform, pip and uv build it from source: that runs the package's `setup.py` or build backend on your machine, slows every Docker build, and fails on slim and Alpine images. Point wheelgap at your lockfile and the platforms you ship to (ARM servers, Alpine images, Windows on ARM, Python 3.15, free-threaded 3.14t) and it tells you which packages will build. `wheelgap lockdown` then prints the uv or pip settings that refuse every build except the ones you can't avoid yet:
+When a package has no prebuilt wheel for your platform, pip and uv build it from source: that runs the package's `setup.py` or build backend on your machine, slows your Docker builds, and can fail on slim and Alpine images without a compiler. Point wheelgap at your lockfile and the platforms you ship to (ARM servers, Alpine images, Windows on ARM, Python 3.15, free-threaded 3.14t) and it tells you which packages will build. `wheelgap lockdown` then prints the uv or pip settings that refuse every build except the ones you can't avoid yet:
 
 ```console
 $ uvx wheelgap@latest lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,macos-arm64,win-amd64
@@ -21,13 +21,14 @@ $ uvx wheelgap@latest lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,mac
   forbiddenfruit 0.1.4   builds on every target → allowed below
   strict-no-cover 0.1.1  built from its git source → allowed below
 
-To stop every other package from building, add these keys to the [tool.uv] table in pyproject.toml:
+To stop every other package from building, add these keys to the [tool.uv] table in pyproject.toml (start the table if there isn't one):
 
   no-build = true
   no-binary-package = ["forbiddenfruit", "strict-no-cover"]
+...
 ```
 
-That's a real 431-package lock, and on those four platforms only 2 of its packages need to build. With `--fix`, wheelgap says how to close each gap: first the upgrade to an official release that has the wheel, with the command for your lockfile; then, only where you can't upgrade, an unofficial wheel from wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/). Seeing `Failed building wheel` on Alpine or ARM? [Start here](https://wheelgap.github.io/wheelgap/failed-building-wheel/).
+That's a real 431-package lock, and on Python 3.13 and those four platforms only 2 of its packages need to build. With `--fix`, wheelgap says how to close each gap: first the upgrade to an official release that has the wheel, with the command for your lockfile; then, only where you can't upgrade, an unofficial wheel from wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/). Seeing `Failed building wheel` on Alpine or ARM? [Start here](https://wheelgap.github.io/wheelgap/failed-building-wheel/).
 
 ```console
 $ uvx wheelgap@latest requirements.txt -p 3.15 -t linux-x86_64,win-amd64 --fix

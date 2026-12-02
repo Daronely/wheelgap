@@ -1,6 +1,6 @@
 # wheelgap
 
-**Stop your Python dependencies from compiling, and running their own build code, when you install them.**
+**Stop your Python dependencies from running their own build code when you install them.**
 
 Point it at your lockfile and the platforms you ship to (ARM servers, Alpine images, Windows on ARM, free-threaded
 Python 3.14t). It tells you which packages pip or uv will have to compile from source, running the package's own
