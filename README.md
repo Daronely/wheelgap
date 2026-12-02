@@ -11,13 +11,28 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![good first issues](https://img.shields.io/github/issues/wheelgap/wheelgap/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/wheelgap/wheelgap/labels/good%20first%20issue)
 
-**Find the Python dependencies that have no prebuilt wheel for your platform, before your Docker build does, and get the exact change that fixes each one.**
+**Stop your Python dependencies from running their own build code when you install them.**
 
-Point it at your lockfile and the platforms you ship to (ARM servers, Alpine images, Windows on ARM, Python 3.15, free-threaded 3.14t). It tells you which packages pip or uv will have to compile from source, and which can't be installed at all. With `--fix` it says how to close each gap: first the upgrade to an official release that has the wheel, with the command for your lockfile; then, only where you can't upgrade, an unofficial wheel from wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/). Seeing `Failed building wheel` on Alpine or ARM? [Start here](https://wheelgap.github.io/wheelgap/failed-building-wheel/).
+When a package has no prebuilt wheel for your platform, pip and uv build it from source: that runs the package's `setup.py` or build backend on your machine, slows your Docker builds, and can fail on slim and Alpine images without a compiler. Point wheelgap at your lockfile and the platforms you ship to (ARM servers, Alpine images, Windows on ARM, Python 3.15, free-threaded 3.14t) and it tells you which packages will build. `wheelgap lockdown` then prints the uv or pip settings that refuse every build except the ones you can't avoid yet:
+
+```console
+$ uvx wheelgap@latest lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,macos-arm64,win-amd64
+2 packages build from source when installed, running their own build code:
+  forbiddenfruit 0.1.4   builds on every target → allowed below
+  strict-no-cover 0.1.1  built from its git source → allowed below
+
+To stop every other package from building, add these keys to the [tool.uv] table in pyproject.toml (start the table if there isn't one):
+
+  no-build = true
+  no-binary-package = ["forbiddenfruit", "strict-no-cover"]
+...
+```
+
+That's a real 431-package lock, and on Python 3.13 and those four platforms only 2 of its packages need to build. With `--fix`, wheelgap says how to close each gap: first the upgrade to an official release that has the wheel, with the command for your lockfile; then, only where you can't upgrade, an unofficial wheel from wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/). Seeing `Failed building wheel` on Alpine or ARM? [Start here](https://wheelgap.github.io/wheelgap/failed-building-wheel/).
 
 ```console
 $ uvx wheelgap@latest requirements.txt -p 3.15 -t linux-x86_64,win-amd64 --fix
-wheelgap 0.16.0 · requirements.txt · 3 packages · Python 3.15
+wheelgap 0.17.0 · requirements.txt · 3 packages · Python 3.15
 
 package     version  linux-x86_64  win-amd64
 markupsafe  3.0.2    ● source      ● source
@@ -179,21 +194,7 @@ The docs cover [inputs and dependency selection](https://wheelgap.github.io/whee
 
 ## Stop dependencies from running code at install
 
-Installing a package from source runs that package's own build code on your machine, the way an npm install script does. pnpm now refuses those scripts unless you allow them; uv and pip can refuse to build too (uv's `no-build`, pip's `--only-binary :all:`), but turning that on breaks any install that needs a build somewhere you ship. `wheelgap lockdown` works out which packages really have to build on your targets and prints the settings that refuse every other build:
-
-```console
-$ uvx wheelgap@latest lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,musl-x86_64,macos-arm64,win-amd64
-7 packages build from source when installed, running their own build code:
-  forbiddenfruit 0.1.4   builds on every target → allowed below
-  strict-no-cover 0.1.1  built from its git source → allowed below
-  duckdb 1.4.3           builds on musl-x86_64, a wheel elsewhere → no fix known
-  ...
-
-To stop every other package from building, add these keys to the [tool.uv] table in pyproject.toml (start the table if there isn't one):
-
-  no-build = true
-  no-binary-package = ["forbiddenfruit", "strict-no-cover"]
-```
+Installing a package from source runs that package's own build code on your machine, the way an npm install script does. pnpm now refuses those scripts unless you allow them; uv and pip can refuse to build too (uv's `no-build`, pip's `--only-binary :all:`), but turning that on breaks any install that needs a build somewhere you ship. `wheelgap lockdown` works out which packages really have to build on your targets and prints the settings that refuse every other build (the example at the top).
 
 For a requirements file it prints `--only-binary :all:` and the `--no-binary` lines, in the order pip needs. A package with a wheel on some of your targets and a build on others can't be let through exactly, so it's named with `--fix`'s way out instead. Once the settings are in, `wheelgap --fail-on missing` in CI fails any change that adds an index package needing a build. A wheel-only install stops build code from running at install; it doesn't make a package safe. [Details](https://wheelgap.github.io/wheelgap/cli/#lockdown).
 
@@ -222,7 +223,7 @@ jobs:
         with:
           fetch-depth: 0  # the base branch's lockfile is read from git
           persist-credentials: false
-      - uses: wheelgap/wheelgap@v0.16.0
+      - uses: wheelgap/wheelgap@v0.17.0
         with:
           args: uv.lock -t linux-x86_64,linux-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base  # fail only on gaps this pull request adds or makes worse
@@ -240,7 +241,7 @@ To check the whole lockfile instead, leave out `compare-to` and `comment` (and a
 ```yaml
 repos:
   - repo: https://github.com/wheelgap/wheelgap
-    rev: v0.16.0
+    rev: v0.17.0
     hooks:
       - id: wheelgap
 ```
