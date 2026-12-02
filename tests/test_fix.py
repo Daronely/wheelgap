@@ -3031,8 +3031,8 @@ def test_fix_uv_lock_held_back_json_only_without_wheels(
     "app_requires,tail",
     [
         (None, ""),  # the project doesn't name parentpkg
-        ('[{ name = "parentpkg", specifier = ">=1,<3" }]', ""),  # a range lets uv move it
-        ('[{ name = "parentpkg", specifier = "==1.*" }]', ""),  # a wildcard isn't one release
+        ('[{ name = "parentpkg", specifier = ">=1" }]', ""),  # a lower bound lets uv move it
+        ('[{ name = "parentpkg", specifier = ">=1,!=1.5" }]', ""),
     ],
 )
 def test_fix_uv_lock_held_back_parent_upgraded_with_it(
@@ -3064,10 +3064,15 @@ def test_fix_uv_lock_held_back_parent_upgraded_with_it(
     [
         ('[{ name = "parentpkg", specifier = "==1.0" }]', ""),  # the project pins it
         ('[{ name = "parentpkg", specifier = "===1.0" }]', ""),
+        # any upper bound may shut it in at 1.0: wheelgap doesn't look up parentpkg's releases
+        ('[{ name = "parentpkg", specifier = "==1.*" }]', ""),
+        ('[{ name = "parentpkg", specifier = "~=1.0" }]', ""),
+        ('[{ name = "parentpkg", specifier = ">=1,<3" }]', ""),
         # a pin under a marker that doesn't hold here still counts: anything unsure stays held
         ('[{ name = "parentpkg", specifier = "==1.0", marker = "sys_platform == \'linux\'" }]', ""),
         (None, '\n[manifest]\nconstraints = [{ name = "parentpkg", specifier = "==1.0" }]\n'),
         (None, '\n[manifest]\noverrides = [{ name = "parentpkg", specifier = "==1.0" }]\n'),
+        (None, '\n[manifest]\nconstraints = [{ name = "parentpkg", specifier = "<2" }]\n'),
     ],
 )
 def test_fix_uv_lock_held_back_parent_pinned_stays_held(
@@ -3081,3 +3086,38 @@ def test_fix_uv_lock_held_back_parent_pinned_stays_held(
     _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
     assert f"{HELD_WIN} (its 2.0 has the wheel, but parentpkg requires childpkg==1.0:" in out
     assert "--upgrade-package parentpkg" not in out
+
+
+def test_fix_uv_lock_held_back_parent_from_a_source_tree_stays_held(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch
+):
+    # #687: upgrading a path dependency by name doesn't change its requirements, so its hold stays, pin or not.
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    tree = '\n[package.metadata]\nrequires-dist = [{ name = "childpkg", specifier = "==1.0" }]\n'
+    lock = held_lock(
+        app_requires=None, parent_source='{ directory = "libs/parentpkg" }', parent_wheels=None, parent_extra=tree
+    )
+    (tmp_path / "uv.lock").write_text(lock, encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert f"{HELD_WIN} (its 2.0 has the wheel, but parentpkg requires childpkg==1.0:" in out
+    assert "--upgrade-package parentpkg" not in out
+
+
+@pytest.mark.parametrize("specifier,held", [("==1.0", True), ("<2", True), (">=1", False)])
+def test_fix_uv_lock_held_back_parent_pinned_by_another_locked_package(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, specifier, held
+):
+    # #687: app -> libdir (a path dependency) -> parentpkg -> childpkg. libdir's own bound on parentpkg, read from the
+    # lock, keeps uv from moving it, so the hold stays; a lower bound leaves it free.
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    libdir = (
+        '\n[[package]]\nname = "libdir"\nversion = "0.1.0"\nsource = { directory = "libs/libdir" }\n'
+        'dependencies = [{ name = "parentpkg" }]\n\n[package.metadata]\n'
+        f'requires-dist = [{{ name = "parentpkg", specifier = "{specifier}" }}]\n'
+    )
+    lock = held_lock(app_deps='[{ name = "libdir" }]', app_requires='[{ name = "libdir" }]', tail=libdir)
+    (tmp_path / "uv.lock").write_text(lock, encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert (HELD_WIN in out) is held
+    assert ("--upgrade-package childpkg --upgrade-package parentpkg" in out) is not held

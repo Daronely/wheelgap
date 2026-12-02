@@ -135,7 +135,7 @@ def plan(
                     blockers = held_by(r, t, source, newer)
                 elif source.uv_packages is not None:
                     blockers = parents.held_by(r, t, source, found.wheeled.get(t, ()))
-            if blockers and found is not None and t in found.found and _movable(source, blockers):
+            if blockers and found is not None and t in found.found and _movable(source, blockers, t, parents):
                 # #687: in a uv.lock, a parent from an index that the project doesn't pin to one release goes into the
                 # same uv lock --upgrade-package command, and uv picks a release of it that lets the newer one in.
                 cells.append(Cell(r, t, source, UPGRADE, version=found.found[t], fill=fill, held=blockers))
@@ -181,11 +181,23 @@ def plan(
     return cells
 
 
-def _movable(source: Source, blockers: tuple[tuple[str, str], ...]) -> bool:
+def _caps(spec: str) -> bool:
+    """Whether a specifier may shut a package in at its locked release: any upper bound (`<`, `<=`, `~=`, `==` with
+    or without a wildcard, `===`). Only `>`, `>=` and `!=` leave every newer release open. Unreadable counts as one."""
+    try:
+        return any(s.operator not in (">", ">=", "!=") for s in SpecifierSet(spec))
+    except InvalidSpecifier:
+        return True
+
+
+def _movable(
+    source: Source, blockers: tuple[tuple[str, str], ...], target: Target, parents: UvParents | None = None
+) -> bool:
     """A uv.lock (#687): whether every package holding a gap package back can be upgraded with it by name: each one
     is locked only from an index (not a path, a git repository or a URL, whose requirements upgrading doesn't change),
-    and nothing the project or the lock's [manifest] writes for it pins one release (`==` without a wildcard, or
-    `===`), whatever its marker. No override replaces its requirement either. Anything unsure is not movable."""
+    nothing the project or the lock's [manifest] writes for it bounds it from above (see _caps), whatever its marker,
+    no override replaces its requirement, and no other locked package installed on `target` that names it
+    requires an upper bound on it, or has requirements that can't be read. Anything unsure is not movable."""
     if source.kind != "uv" or source.uv_packages is None:
         return False
     for parent in dict.fromkeys(p for p, _ in blockers):
@@ -208,14 +220,37 @@ def _movable(source: Source, blockers: tuple[tuple[str, str], ...]) -> bool:
             )
         for _, e in entries:
             spec = e.get("specifier", "")
-            if not isinstance(spec, str):
+            if not isinstance(spec, str) or _caps(spec):
                 return False
-            try:
-                specs = SpecifierSet(spec)
-            except InvalidSpecifier:
-                return False
-            if any(s.operator == "===" or s.operator == "==" and not s.version.endswith(".*") for s in specs):
-                return False
+        if parents is not None and not _free_in_lock(source, key, target, parents):
+            return False
+    return True
+
+
+def _free_in_lock(source: Source, key: str, target: Target, parents: UvParents) -> bool:
+    """Whether no locked package installed on `target` (other than the project's own members, which _uv_entries
+    reads) that lists `key` among its dependencies, under any extra or marker, requires an upper bound on it (see
+    _caps), and every such package's requirements could be read."""
+    packages = source.uv_packages or []
+    if len(packages) != len(source.packages):
+        return False
+    for i in sorted(parents.installed(source, target)):
+        p = packages[i]
+        src, name = p.get("source"), p.get("name")
+        if not isinstance(src, dict) or not isinstance(name, str):
+            return False
+        if "editable" in src or "virtual" in src or canonicalize_name(name) == key:
+            continue
+        listed = p.get("dependencies", [])
+        edges = [d for d in listed if isinstance(d, dict)] if isinstance(listed, list) else []
+        optional = p.get("optional-dependencies", {})
+        for group in optional.values() if isinstance(optional, dict) else []:
+            edges += [d for d in group if isinstance(d, dict)] if isinstance(group, list) else []
+        if not any(_key(d) == key for d in edges):
+            continue
+        requires = parents._requires_of(source, i, target)
+        if requires is None or any(k == key and _caps(spec) for k, spec, _ in requires if spec):
+            return False
     return True
 
 

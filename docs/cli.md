@@ -835,8 +835,10 @@ Following the usual output, say how to fix each gap cell (a package on a target,
    input: `uv lock --upgrade-package NAME` for a uv.lock (`uv lock --script SCRIPT --upgrade-package NAME` for a
    script's lock; a bare name, since uv applies `NAME==VERSION` to every Python the lock covers, then check it reached
    VERSION; when another locked package's requirement rules the release out, and that package comes from an index and
-   nothing the project or the lock's `[manifest]` writes pins it to one release, its name goes into the same command,
-   so uv picks a release of it that lets the newer one in), the new pins for a requirements file, in the file whose line pins the package (a `-r` include's own file;
+   nothing bounds it from above (no `<`, `<=`, `~=`, `==` or `===` in the project's requirements, the lock's
+   `[manifest]` or another locked package's requirements, and no override), its name goes into the same command, so
+   uv picks a release of it that lets the newer one in; wheelgap doesn't look up that package's releases, so the
+   check that the gap package reached VERSION is what proves it), the new pins for a requirements file, in the file whose line pins the package (a `-r` include's own file;
    for one that pins hashes, `pip-compile --upgrade-package NAME==VERSION` or `uv pip compile --upgrade-package
    NAME==VERSION` to regenerate it), `poetry update NAME` or
    `pdm update NAME` for those locks (they stay within `pyproject.toml`'s constraints, so check the release they pick),
@@ -859,7 +861,8 @@ Following the usual output, say how to fix each gap cell (a package on a target,
 3. **No fix yet**, with the reason (no newer release has a wheel; every one that has drops a wheel elsewhere, naming
    what the nearest one drops; `--no-binary`; or, with `--deps` or for a uv.lock, a package whose newer release with
    the wheel another package in the resolved tree rules out, naming that package and its requirement to upgrade or
-   relax instead, which for a uv.lock is only when that package isn't from an index or your project pins it; a
+   relax instead, which for a uv.lock is only when that package isn't from an index or something bounds it from
+   above (see above); a
    dependency that only a `-c` constraint or `exclude-newer` holds back gets the upgrade, with that to change, and
    no line of its own to edit), the package's issue tracker where no newer release has a wheel, and,
    on a free-threaded target whose release has only abi3 wheels, a line saying so. For a uv.lock, when what the newer
