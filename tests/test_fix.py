@@ -3073,6 +3073,12 @@ def test_fix_uv_lock_held_back_parent_upgraded_with_it(
         (None, '\n[manifest]\nconstraints = [{ name = "parentpkg", specifier = "==1.0" }]\n'),
         (None, '\n[manifest]\noverrides = [{ name = "parentpkg", specifier = "==1.0" }]\n'),
         (None, '\n[manifest]\nconstraints = [{ name = "parentpkg", specifier = "<2" }]\n'),
+        # a root's own requirements recorded in the lock's [manifest]: its requirements, or a dependency group of a
+        # pyproject.toml with [dependency-groups] and no [project] table
+        (None, '\n[manifest]\nrequirements = [{ name = "parentpkg", specifier = "==1.0" }]\n'),
+        (None, '\n[manifest.dependency-groups]\ndev = [{ name = "parentpkg", specifier = "==1.0" }]\n'),
+        # uv uses requirements declared in [tool.uv] dependency-metadata for every release of it
+        (None, '\n[[manifest.dependency-metadata]]\nname = "parentpkg"\nrequires-dist = ["childpkg==1.0"]\n'),
     ],
 )
 def test_fix_uv_lock_held_back_parent_pinned_stays_held(

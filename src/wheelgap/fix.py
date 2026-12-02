@@ -201,9 +201,11 @@ def _movable(
 ) -> bool:
     """A uv.lock (#687): whether every package holding a gap package back can be upgraded with it by name: each one
     is locked only from an index (not a path, a git repository or a URL, whose requirements upgrading doesn't change),
-    nothing the project or the lock's [manifest] writes for it bounds it from above (see _caps), whatever its marker,
-    no override replaces its requirement, and no other locked package installed on `target` that names it
-    requires an upper bound on it, or has requirements that can't be read. Anything unsure is not movable."""
+    nothing the project or the lock's [manifest] (requirements, dependency groups, constraints) writes for it bounds
+    it from above (see _caps), whatever its marker, no override replaces its requirement, no [manifest]
+    dependency-metadata declares its requirements (uv then uses them for every release), and no other locked
+    package installed on `target` that names it requires an upper bound on it, or has requirements that can't be
+    read. Anything unsure is not movable."""
     if source.kind != "uv" or source.uv_packages is None:
         return False
     for parent in dict.fromkeys(p for p, _ in blockers):
@@ -216,9 +218,14 @@ def _movable(
         entries = _uv_entries(source, key)
         if entries is None:
             return False
-        if source.uv_script is not None:  # a script's lock records its block's requirements in [manifest]
-            manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
-            listed = manifest.get("requirements", [])
+        # The lock's [manifest] requirements (a script's block, or a root with no [project] table) and its
+        # dependency groups (a [dependency-groups]-only root) are the project's own requirements too.
+        manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
+        declared = manifest.get("dependency-metadata", [])
+        if not isinstance(declared, list) or any(not isinstance(d, dict) or _key(d) == key for d in declared):
+            return False
+        groups = manifest.get("dependency-groups", {})
+        for listed in [manifest.get("requirements", []), *(groups.values() if isinstance(groups, dict) else [])]:
             entries += (
                 [(None, e) for e in listed if isinstance(e, dict) and _key(e) == key]
                 if isinstance(listed, list)
