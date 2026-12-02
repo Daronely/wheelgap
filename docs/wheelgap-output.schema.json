@@ -261,6 +261,80 @@
                 "uv_may_fork": {"type": "integer", "minimum": 0, "description": "Gap cells of kind none with reason uv_may_fork."}
             }
         },
+        "lockdown": {
+            "type": "object",
+            "description": "Present only with --lockdown: the installer settings that stop every package from building from source at install time, except those in allowed. complete is false when a package in split or unknown, or uncovered, leaves the settings unable to cover every build; the exit code is then 1 (0 with --exit-zero), and 0 when complete is true.",
+            "additionalProperties": false,
+            "required": ["complete", "installer", "file", "table", "shared", "settings", "targets", "allowed", "split", "unknown", "missing", "direct", "uncovered", "narrowed"],
+            "properties": {
+                "complete": {"type": "boolean"},
+                "installer": {"enum": ["uv", "pip"]},
+                "file": {"type": "string", "description": "Where the settings go: for a uv.lock, the file uv reads the project's settings from (a uv.toml beside it wins over pyproject.toml; a parent folder's file when the project has none; else pyproject.toml), named relative to the lock's folder when it's there; for a requirements file, the file itself."},
+                "table": {"type": ["string", "null"], "description": "uv: the table the keys go in ([tool.uv] in a pyproject.toml); null in a uv.toml and for pip."},
+                "shared": {"type": "boolean", "description": "uv: file is a parent folder's, so the settings apply to every project under it."},
+                "settings": {"type": "string", "description": "The lines to add, newline-terminated: no-build = true and no-binary-package (in table, if it isn't null), or --only-binary :all: then one --no-binary line per allowed package, in that order (pip drops a --no-binary that comes before --only-binary :all:)."},
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "The targets the settings hold for: those checked that can build from source."},
+                "allowed": {
+                    "type": "array",
+                    "description": "Packages the settings let build: index packages that build on every target they install on, and uv.lock packages from a git, path, directory or sdist URL source (uv builds those from source).",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "version"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "version": {"type": ["string", "null"], "description": "null when rows of different versions share the name."},
+                            "builds_on": {"type": "array", "items": {"type": "string"}, "description": "Index packages: the targets where it builds."},
+                            "source": {"type": "string", "description": "Non-index packages: the lock's source kind (git, path, directory, url, editable)."}
+                        }
+                    }
+                },
+                "split": {
+                    "type": "array",
+                    "description": "Packages with a wheel on some targets and a build on others: no setting allows only the builds, so each needs a fix first.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "version", "builds_on", "wheel_on", "fix"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "version": {"type": ["string", "null"]},
+                            "builds_on": {"type": "array", "items": {"type": "string"}},
+                            "source": {"type": "string", "description": "A uv.lock git, path, directory or URL entry that shares its name with an index package that has wheels: uv's settings go by name, so none lets only this one build."},
+                            "wheel_on": {"type": "array", "items": {"type": "string"}},
+                            "fix": {"type": ["object", "null"], "description": "--fix's way out for each target label where it builds, as packages[].fix gives it; null without --fix (offline)."}
+                        }
+                    }
+                },
+                "unknown": {"type": "array", "items": {"type": "string"}, "description": "Packages wheelgap couldn't look up, so it can't say whether they build."},
+                "missing": {
+                    "type": "array",
+                    "description": "No wheel and no sdist on these targets: they fail to install with or without the settings.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "version", "on"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "version": {"type": ["string", "null"]},
+                            "on": {"type": "array", "items": {"type": "string"}}
+                        }
+                    }
+                },
+                "direct": {
+                    "type": "array",
+                    "description": "Requirements files: requirements given by path, URL or -e (not a wheel), which pip builds whatever --only-binary says.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "source"],
+                        "properties": {"name": {"type": "string"}, "source": {"type": "string"}}
+                    }
+                },
+                "uncovered": {"type": ["string", "null"], "description": "Why some of what installs wasn't checked (a requirements file's dependencies, without --deps or a compiled file), making complete false; otherwise null."},
+                "narrowed": {"type": "boolean", "description": "uv: --extra, --group, --no-dev or --only-group checked only some of the lock's extras and groups, so the settings cover only those."}
+            }
+        },
         "summary": {
             "type": "object",
             "additionalProperties": false,

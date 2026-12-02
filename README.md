@@ -80,6 +80,9 @@ Run either one in a project directory. It finds `uv.lock`, `pylock.toml`, `poetr
 # Will my Alpine ARM image compile anything?
 wheelgap -p 3.13 -t alpine-arm64
 
+# Stop every package that doesn't have to from running its build code when you install
+wheelgap lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64
+
 # Is my stack ready for free-threaded Python 3.14?
 wheelgap -p 3.14t -t all
 
@@ -173,6 +176,26 @@ resolutions appear in separate rows, including in JSON, with `n/a` for targets u
 `--fix` says how to fix each gap, leading with the upgrade: the nearest newer release that has the wheel, with the command for your input (`uv lock --upgrade-package pyyaml` for a uv.lock, or the new pin), since most new-Python gaps are fixed that way; it looks those packages up on pypi.org, as `--suggest` does, and wheelgap doesn't resolve, so the rest of your dependencies must allow the release. For the rest, it lists the gaps an unofficial wheel on wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/) fills (the [index page](https://wheelgap.github.io/wheels/#published_wheels) lists the targets it covers), with the `pyproject.toml` snippet for uv or the `--extra-index-url` line for pip. It reads the index's list in one request that names no package, and never changes the exit code ([how](https://wheelgap.github.io/wheelgap/recipes/#installing-from-the-gap-wheel-index)); `--print-gap-wheel-snippet` prints just that configuration for one uv.lock or requirements file, without writing it ([details](https://wheelgap.github.io/wheelgap/cli/#print-gap-wheel-snippet)).
 
 The docs cover [inputs and dependency selection](https://wheelgap.github.io/wheelgap/inputs/), [`--explain`](https://wheelgap.github.io/wheelgap/output/#explain), [the `--json` schema](https://wheelgap.github.io/wheelgap/output/#json), [every flag](https://wheelgap.github.io/wheelgap/cli/) and the [recipes](https://wheelgap.github.io/wheelgap/recipes/) for multi-arch images, monorepos and free-threading readiness.
+
+## Stop dependencies from running code at install
+
+Installing a package from source runs that package's own build code on your machine, the way an npm install script does. pnpm now refuses those scripts unless you allow them; uv and pip can refuse to build too (uv's `no-build`, pip's `--only-binary :all:`), but turning that on breaks any install that needs a build somewhere you ship. `wheelgap lockdown` works out which packages really have to build on your targets and prints the settings that refuse every other build:
+
+```console
+$ uvx wheelgap@latest lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,musl-x86_64,macos-arm64,win-amd64
+7 packages build from source when installed, running their own build code:
+  forbiddenfruit 0.1.4   builds on every target → allowed below
+  strict-no-cover 0.1.1  built from its git source → allowed below
+  duckdb 1.4.3           builds on musl-x86_64, a wheel elsewhere → no fix known
+  ...
+
+To stop every other package from building, add these keys to the [tool.uv] table in pyproject.toml (start the table if there isn't one):
+
+  no-build = true
+  no-binary-package = ["forbiddenfruit", "strict-no-cover"]
+```
+
+For a requirements file it prints `--only-binary :all:` and the `--no-binary` lines, in the order pip needs. A package with a wheel on some of your targets and a build on others can't be let through exactly, so it's named with `--fix`'s way out instead. Once the settings are in, `wheelgap --fail-on missing` in CI fails any change that adds an index package needing a build. A wheel-only install stops build code from running at install; it doesn't make a package safe. [Details](https://wheelgap.github.io/wheelgap/cli/#lockdown).
 
 ## Targets
 

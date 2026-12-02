@@ -20,7 +20,7 @@ from packaging.markers import InvalidMarker, Marker
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
-from . import __version__, cache, condaforge, fix, gapwheels, origin, piwheels
+from . import __version__, cache, condaforge, fix, gapwheels, lockdown, origin, piwheels
 from . import cutoff as upload_cutoffs
 from . import notes as tracker
 from . import suggest as release_suggest
@@ -368,6 +368,13 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --fix, print only the configuration that installs the gap wheels, for one uv.lock, requirements "
         "file or package names (other inputs are refused); it never writes to your project",
+    )
+    p.add_argument(
+        "--lockdown",
+        action="store_true",
+        help="instead of the table, print the settings that stop packages from building from source at install time "
+        "(uv's no-build, pip's only-binary), naming only the packages that must still build, for one uv.lock or "
+        "requirements file (also `wheelgap lockdown ...`); turns on --fix unless offline",
     )
     p.add_argument(
         "-q",
@@ -1069,6 +1076,7 @@ def report_json(
     directory_inputs: list[dict[str, object]] | None = None,
     image_unread: bool = False,
     from_log_notes: list[dict[str, str]] | None = None,
+    lockdown_plan: dict[str, object] | None = None,
 ) -> str:
     multi_py = len({t.python for t in targets}) > 1
     gaps = [r for r in rows if not r.ok]
@@ -1202,6 +1210,8 @@ def report_json(
         report["directory_inputs"] = directory_inputs
     if from_log_notes is not None:  # --from-log: a failed package checked at a version the log doesn't name
         report["from_log_notes"] = from_log_notes
+    if lockdown_plan is not None:  # --lockdown: the settings, and what they allow or can't
+        report["lockdown"] = lockdown_plan
     return json.dumps(report, indent=2)
 
 
@@ -2216,10 +2226,17 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             "wheelgap: note: reading ./diff as an input; for the comparison, run python -m wheelgap.diff",
             file=sys.stderr,
         )
+    # `wheelgap lockdown ...`: --lockdown, the same way, unless a file or folder here is called lockdown.
+    if argv[:1] == ["lockdown"] and not Path("lockdown").exists():
+        argv = [*argv[1:], "--lockdown"]
     parser = make_parser()
     args = parser.parse_args(argv)
     if args.json and args.markdown:
         parser.error("--json and --markdown can't be used together")
+    if args.lockdown and args.markdown:
+        parser.error("--lockdown has text and --json output, not --markdown")
+    if args.lockdown and args.print_gap_wheel_snippet:
+        parser.error("--lockdown and --print-gap-wheel-snippet each print their own settings: use one at a time")
     if args.print_gap_wheel_snippet:
         if not args.fix:
             parser.error("--print-gap-wheel-snippet needs --fix")
@@ -2447,6 +2464,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         # offline = true is a project default, so --online on the command line wins over it.
         offline = args.offline or (config.get("offline", False) and not args.online)
         offline_how = "--offline" if args.offline else "offline = true in [tool.wheelgap]"
+        if args.lockdown and not offline:
+            args.fix = True  # the way out for a package no setting can allow exactly
         # Quiet only changes the text output, so it can't clash with --explain when printing JSON or Markdown.
         if quiet and args.explain and not (args.json or args.markdown):
             if args.from_log is not None:
@@ -2765,6 +2784,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 "uv.lock (not a script's), one requirements file or package names on the command line "
                 "(--fix alone covers the others)"
             )
+        if args.lockdown:
+            lockdown.check_input(sources)  # before any lookup, as for --print-gap-wheel-snippet
         if default_platforms:
             # Nobody asked for these platforms, so a uv.lock made with [tool.uv] environments is checked on the
             # default platforms it was locked for. One it covers for some of the Pythons only stays, and is an
@@ -3187,6 +3208,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         ),
         key=lambda entry: entry[0].lower(),
     )
+    installed_rows = rows  # --lockdown: an --ignore'd package still installs, so it still counts there
     rows = [r for r in rows if r.package.key not in ignore]
     for r in rows:
         if r.package.key in ignore_on:
@@ -3534,6 +3556,40 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             )
             write_command(command, sys.stderr if args.json or args.markdown else sys.stdout)
 
+    lockdown_plan: lockdown.Plan | None = None
+    if args.lockdown:
+        try:
+            lockdown_plan = lockdown.plan(sources[0], installed_rows, targets)
+        except SourceError as e:
+            print(f"wheelgap: error: {e}", file=sys.stderr)
+            return input_error_json(e) if args.json else 2
+        # Whether the settings cover every build, not whether the input has gaps: that's the plain check's job.
+        code = 0 if lockdown_plan.complete or args.exit_zero else 1
+    if args.lockdown and not args.json:
+        assert lockdown_plan is not None
+        multi_py = len({t.python for t in targets}) > 1
+        style = Style(use_color(args.color))
+        n_installed = len({r.package.key for r in installed_rows})
+        shown_pys = ", ".join(dict.fromkeys(t.python for t in targets))
+        print(
+            style.dim(
+                f"wheelgap {__version__} lockdown · {' + '.join(display_labels)} · "
+                f"{n_installed} package{'s' * (n_installed != 1)} · Python {shown_pys}"
+            )
+        )
+        print()
+        if (
+            not installed_rows and not lockdown_plan.allowed and not lockdown_plan.direct
+        ):  # as the plain check: settings for nothing aren't a plan
+            print(style.dim("No packages to check."))
+            return 0
+        for ln in lockdown.text_lines(lockdown_plan, multi_py, fix_cells, style.bold, style.yellow, style.dim):
+            print(ln)
+        for r in installed_rows:
+            if r.package.error:
+                print(style.dim(f"could not check {r.package.name}: {r.package.error}"))
+        return code
+
     if args.json:
         print(
             report_json(
@@ -3589,6 +3645,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 image_unread=bool(args.dockerfile_inputs) and unknown_image is not None,
                 directory_inputs=directory_inputs_json(sources),
                 from_log_notes=from_log_notes if args.from_log is not None else None,
+                lockdown_plan=None
+                if lockdown_plan is None
+                else lockdown.to_json(lockdown_plan, len({t.python for t in targets}) > 1, fix_cells),
             )
         )
         return code
