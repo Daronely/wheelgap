@@ -2235,6 +2235,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         parser.error("--json and --markdown can't be used together")
     if args.lockdown and args.markdown:
         parser.error("--lockdown has text and --json output, not --markdown")
+    if args.lockdown and args.print_gap_wheel_snippet:
+        parser.error("--lockdown and --print-gap-wheel-snippet each print their own settings: use one at a time")
     if args.print_gap_wheel_snippet:
         if not args.fix:
             parser.error("--print-gap-wheel-snippet needs --fix")
@@ -3562,7 +3564,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             print(f"wheelgap: error: {e}", file=sys.stderr)
             return input_error_json(e) if args.json else 2
         # Whether the settings cover every build, not whether the input has gaps: that's the plain check's job.
-        code = 0 if lockdown_plan.complete else 1
+        code = 0 if lockdown_plan.complete or args.exit_zero else 1
     if args.lockdown and not args.json:
         assert lockdown_plan is not None
         multi_py = len({t.python for t in targets}) > 1
@@ -3576,7 +3578,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             )
         )
         print()
-        if not installed_rows and not lockdown_plan.allowed:  # as the plain check: settings for nothing aren't a plan
+        if (
+            not installed_rows and not lockdown_plan.allowed and not lockdown_plan.direct
+        ):  # as the plain check: settings for nothing aren't a plan
             print(style.dim("No packages to check."))
             return 0
         for ln in lockdown.text_lines(lockdown_plan, multi_py, fix_cells, style.bold, style.yellow, style.dim):

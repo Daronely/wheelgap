@@ -935,37 +935,52 @@ Building an sdist runs the package's own build code (its `setup.py` or build bac
 much as an npm install script does. uv and pip can refuse to build; `--lockdown` works out what that would break on
 the targets you check, and so which packages to let through:
 
-- For one uv.lock: `no-build = true` in `[tool.uv]` (`pyproject.toml`), with `no-binary-package` naming each package
-  that still has to build. uv lets a package in `no-binary-package` build, and never gives it a wheel. A git, path,
-  directory or sdist-URL dependency is listed too, since uv builds it from source; the project's own workspace members
-  aren't, since uv builds those under `no-build` anyway.
+- For one uv.lock: `no-build = true`, with `no-binary-package` naming each package that still has to build, in the
+  file uv reads the project's settings from: a `uv.toml` beside the lock (no table), else the `[tool.uv]` table of
+  its `pyproject.toml`. When the project has neither and a parent folder's file holds uv settings, uv reads that one
+  (a new `[tool.uv]` table in the project would hide it), so that's the file named, with a warning that the settings
+  apply to every project under it. uv lets a package in `no-binary-package` build, and never gives it a wheel. A git,
+  path, directory or sdist-URL dependency is listed too, since uv builds it from source; the project's own workspace
+  members aren't, since uv builds those under `no-build` anyway.
 - For one requirements file: `--only-binary :all:`, then a `--no-binary NAME` line per package that still has to
   build, **in that order**: pip drops a `--no-binary` that comes before `--only-binary :all:`. uv pip reads them in
-  either order. pip's `--only-binary` covers only what it finds on an index, so pip still builds a requirement given by
-  path, URL or `-e`; uv pip refuses to build a path or URL one (not an editable one) unless a `--no-binary` line
-  names it. `--lockdown` lists those requirements.
+  either order. pip's `--only-binary` covers only what it finds on an index, so pip still builds a requirement given
+  by path, URL or `-e` (unless it's a wheel); uv pip refuses to build a path or URL one (not an editable one) unless a
+  `--no-binary` line names it. `--lockdown` lists those requirements; what they install in turn isn't checked.
 
-A package that has a wheel on some targets and builds on others can't be let through exactly: listing it would make
-it build everywhere, needing a compiler where a wheel works today. `--lockdown` names each one with
-[`--fix`](#fix)'s way out (an upgrade, or a gap wheel), and the settings refuse it until it has a wheel. Packages
-wheelgap couldn't look up make the settings incomplete too. The exit code is 0 when the settings cover every build on
-the targets checked, 1 when one of those packages leaves them incomplete, and 2 for an input `--lockdown` can't write
-settings for.
+The settings are **complete** (exit code 0) when they cover every build on the targets checked. They aren't (exit
+code 1, or 0 with [`--exit-zero`](#exit-zero)) when:
+
+- a package has a wheel on some targets and builds on others. Listing it would make it build everywhere, needing a
+  compiler where a wheel works today, so it's named with [`--fix`](#fix)'s way out (an upgrade, or a gap wheel) and
+  the settings refuse it until it has a wheel;
+- a uv.lock's git, path or URL entry shares its name with an index package that has wheels: uv's settings go by name,
+  so none lets only that one build;
+- a package couldn't be looked up;
+- a requirements file was checked without what it installs in turn: run with [`--deps`](#deps), or on a file with a
+  `--hash` for every requirement, which pip installs nothing beyond.
 
 The settings hold for the targets checked, at the glibc, musl and macOS versions checked: a package may need a build
 on another platform or Python, or on an older glibc, where its wheel doesn't fit. Check every target you install on.
-Once the settings are in, wheelgap reads them as uv or pip would: a listed package still shows as `source`, and any
-other package that would need a build shows as `missing`. So `wheelgap --fail-on missing` (or `fail-on = "missing"`
-in `[tool.wheelgap]`), in CI or its [GitHub Action](ci.md), fails when a change adds a package that would build.
+For a uv.lock, wheelgap checks every extra and group unless `--extra`, `--group`, `--no-dev` or `--only-group`
+narrows it, and then says the settings cover only those. A package let through still builds, and what its build
+needs (setuptools, cmake, ...) then installs only from wheels: wheelgap doesn't check that.
+
+Once the settings are in, wheelgap reads them as uv or pip would: a listed package still shows as `source`, and an
+index package that would need a build shows as `missing`. So `wheelgap --fail-on missing` (or `fail-on = "missing"`
+in `[tool.wheelgap]`), in CI or its [GitHub Action](ci.md), fails when a change adds one. wheelgap doesn't check git,
+path or URL dependencies, which uv refuses to build unless they're listed.
 
 It refuses, with exit code 2 and before any lookup, more than one input, any input but a project's uv.lock or a
-requirements file, and an input whose settings already restrict builds (`no-build`, `no-binary`, `--only-binary`,
-`--no-binary`): remove those to plan again. It turns on `--fix` unless the run is offline, has text and `--json`
-output (the `lockdown` key) but not `--markdown`, and counts an [`--ignore`](#ignore)d package, which still installs.
+requirements file, and an input whose settings already restrict builds (any `no-build`, `no-binary`,
+`no-build-package` or `no-binary-package` key, even one set to false, or `--only-binary` / `--no-binary` lines):
+remove those to plan again. It turns on `--fix` unless the run is offline, has text and `--json` output (the
+`lockdown` key) but not `--markdown` or `--print-gap-wheel-snippet`, counts an [`--ignore`](#ignore)d package, which
+still installs, and doesn't use `--fail-on` or `--quiet`.
 
 ```console
 wheelgap lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,win-amd64
-wheelgap lockdown requirements.txt -p 3.12 --distro alpine
+wheelgap lockdown requirements.txt -p 3.12 --distro alpine --deps
 ```
 
 ### `-q`, `--quiet`, `--no-quiet` {#quiet}

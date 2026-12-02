@@ -189,14 +189,13 @@ $ uvx wheelgap@latest lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,mus
   duckdb 1.4.3           builds on musl-x86_64, a wheel elsewhere → no fix known
   ...
 
-To stop every other package from building, add this to pyproject.toml:
+To stop every other package from building, add these keys to the [tool.uv] table in pyproject.toml (start the table if there isn't one):
 
-  [tool.uv]
   no-build = true
   no-binary-package = ["forbiddenfruit", "strict-no-cover"]
 ```
 
-For a requirements file it prints `--only-binary :all:` and the `--no-binary` lines, in the order pip needs. A package with a wheel on some of your targets and a build on others can't be let through exactly, so it's named with `--fix`'s way out instead. Once the settings are in, `wheelgap --fail-on missing` in CI fails any change that adds a package needing a build. A wheel-only install stops build code from running at install; it doesn't make a package safe. [Details](https://wheelgap.github.io/wheelgap/cli/#lockdown).
+For a requirements file it prints `--only-binary :all:` and the `--no-binary` lines, in the order pip needs. A package with a wheel on some of your targets and a build on others can't be let through exactly, so it's named with `--fix`'s way out instead. Once the settings are in, `wheelgap --fail-on missing` in CI fails any change that adds an index package needing a build. A wheel-only install stops build code from running at install; it doesn't make a package safe. [Details](https://wheelgap.github.io/wheelgap/cli/#lockdown).
 
 ## Targets
 

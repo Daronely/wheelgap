@@ -27,12 +27,13 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from packaging.utils import canonicalize_name
 
 from . import fix
 from .check import Row, Status
-from .sources import Source, SourceError
+from .sources import _UV_BUILD_RESTRICTIONS, Source, SourceError, _find_uv_settings
 from .targets import PLATFORMS, Target
 
 UV, PIP = "uv", "pip"
@@ -56,21 +57,25 @@ class Plan:
     installer: str  # UV or PIP
     file: str  # where the settings go
     targets: list[Target]  # the targets the plan holds for (those that can build from source)
+    table: str | None = None  # uv: the table the keys go in ("[tool.uv]" in a pyproject.toml; none in a uv.toml)
+    shared: bool = False  # uv: the settings file is a parent folder's, so they apply to every project under it
     allowed: list[Build] = field(default_factory=list)  # must still build: listed by name
     split: list[Build] = field(default_factory=list)  # a wheel on some targets, a build on others
     unknown: list[str] = field(default_factory=list)  # couldn't be looked up: the plan can't be sure
     missing: list[Build] = field(default_factory=list)  # no wheel and no sdist on `on`: fails either way
     direct: list[Build] = field(default_factory=list)  # requirements: path, URL and -e lines pip builds anyway
+    uncovered: str | None = None  # why some of what installs wasn't checked (a requirements file's dependencies)
+    narrowed: bool = False  # uv: --extra, --group... checked only some of the lock's extras and groups
 
     @property
     def complete(self) -> bool:
-        return not self.split and not self.unknown
+        return not self.split and not self.unknown and self.uncovered is None
 
     def settings(self) -> list[str]:
         """The lines to add: every listed name is a PEP 508 name, so it needs no TOML escaping beyond json.dumps."""
         names = sorted({b.name for b in self.allowed}, key=str.lower)
         if self.installer == UV:
-            lines = ["[tool.uv]", "no-build = true"]
+            lines = ["no-build = true"]
             if names:
                 lines.append(f"no-binary-package = [{', '.join(json.dumps(n) for n in names)}]")
             return lines
@@ -88,18 +93,35 @@ def check_input(sources: list[Source]) -> Source:
         raise SourceError(
             f"--lockdown writes settings for a project's uv.lock or a requirements file, not {source.label}"
         )
+    already = f"{source.label}: --lockdown plans from an input without build settings, so remove them first (or run "
+    already += "without --lockdown to check the input as it is)"
+    if source.kind == UV:
+        found = uv_settings_file(source)
+        if found is not None and (keys := [k for k in _UV_BUILD_RESTRICTIONS if k in found[1]]):
+            raise SourceError(f"{already}: {found[0]} sets {', '.join(keys)}")
+    else:
+        fc = source.format_control
+        if fc is not None and (fc.no_binary or fc.only_binary):
+            raise SourceError(f"{already}: it has --only-binary or --no-binary lines")
     if set_already := sorted({p.name for p in _packages(source) if p.no_binary or p.only_binary}, key=str.lower):
-        how = "[tool.uv] build settings" if source.kind == UV else "--only-binary or --no-binary lines"
-        raise SourceError(
-            f"{source.label}: its {how} already apply to {', '.join(set_already[:3])}"
-            f"{', …' if len(set_already) > 3 else ''}; --lockdown plans from an input without them, so remove them "
-            "first (or run without --lockdown to check the input as it is)"
-        )
+        raise SourceError(f"{already}: they apply to {', '.join(set_already[:3])}{', …' * (len(set_already) > 3)}")
     return source
+
+
+def uv_settings_file(source: Source) -> tuple[Path, dict] | None:
+    """The file uv reads this uv.lock's project settings from, as uv finds it, and its settings."""
+    if source.path is None:
+        return None
+    folder = source.path.parent
+    return _find_uv_settings(folder, folder / "pyproject.toml")
 
 
 def _packages(source: Source) -> list:
     return [v for p in source.packages for v in p.variants]
+
+
+def _is_wheel_name(name: str) -> bool:
+    return name.split("?", 1)[0].split("#", 1)[0].lower().endswith(".whl")
 
 
 def plan(source: Source, rows: list[Row], targets: list[Target]) -> Plan:
@@ -109,13 +131,28 @@ def plan(source: Source, rows: list[Row], targets: list[Target]) -> Plan:
     if not can_build:
         raise SourceError("--lockdown: none of the targets checked builds from source (Pyodide, iOS and Android don't)")
     if source.kind == UV:
-        out = Plan(UV, "pyproject.toml", can_build)
+        out = Plan(UV, "pyproject.toml", can_build, table="[tool.uv]", narrowed=source.uv_selection is not None)
+        found = uv_settings_file(source)
+        if found is not None and source.path is not None:
+            config = found[0]
+            # uv reads one settings file: a uv.toml beside the lock wins over pyproject.toml, and a parent folder's
+            # file counts when the project has none of its own (adding a [tool.uv] table here would hide it).
+            out.file = config.name if config.parent == source.path.parent else str(config)
+            out.shared = config.parent != source.path.parent
+            out.table = None if config.name == "uv.toml" else "[tool.uv]"
     else:
         out = Plan(PIP, source.shown, can_build)
+        if not source.compiled and source.deps_paths is None:
+            out.uncovered = (
+                "only the requirements in the file were checked, not what they install in turn: run with --deps, or "
+                "on a file with a --hash for every requirement (pip-compile or uv pip compile --generate-hashes), "
+                "which pip installs nothing beyond"
+            )
     by_key: dict[str, list[Row]] = {}
     for r in rows:
         by_key.setdefault(r.package.key, []).append(r)
-    for group in by_key.values():
+    checked: dict[str, Build] = {}
+    for key, group in by_key.items():
         pkg = group[0].package
         build = Build(pkg.name, pkg.version)
         missing_on: list[Target] = []
@@ -132,24 +169,51 @@ def plan(source: Source, rows: list[Row], targets: list[Target]) -> Plan:
                 missing_on.append(t)
         versions = {r.package.version for r in group}
         build.version = versions.pop() if len(versions) == 1 else None
+        checked[key] = build
         if unknown:
             out.unknown.append(pkg.name)
         elif build.on and build.wheel_on:
             out.split.append(build)
         elif build.on:
             out.allowed.append(build)
-        elif missing_on:
+        if missing_on and not unknown:
             out.missing.append(Build(pkg.name, build.version, on=missing_on))
-    skipped = [p for p in _packages(source) if p.skip]
     if source.kind == UV:
         first_party = {source.packages[i].key for i in source.roots}
-        wheels = {canonicalize_name(str(p.get("name", ""))): bool(p.get("wheels")) for p in source.uv_packages or []}
-        for p in skipped:
-            # A path or URL source with wheels in the lock is a wheel; anything else uv builds from source.
-            if p.skip in _UV_SOURCE_TREES and p.key not in first_party and not wheels.get(p.key, False):
-                out.allowed.append(Build(p.name, p.version, direct=p.skip))
+        listed = {canonicalize_name(b.name) for b in out.allowed}
+        for entry in source.uv_packages or []:
+            src = entry.get("source")
+            kind = next((k for k in _UV_SOURCE_TREES if isinstance(src, dict) and k in src), None)
+            key = canonicalize_name(str(entry.get("name", "")))
+            # A git, path, directory or URL entry uv builds: one the lock records wheels for is a wheel, and the
+            # project's own workspace members build under no-build anyway (uv's Lock::to_dist).
+            if (
+                kind is None
+                or not isinstance(src, dict)
+                or "registry" in src
+                or entry.get("wheels")
+                or key in first_party
+                or key in listed
+            ):
+                continue
+            name, version = str(entry.get("name")), entry.get("version")
+            registry = checked.get(key)
+            if registry is not None and registry.wheel_on:
+                # The same name from an index has wheels: uv's settings go by name, so letting this one build
+                # would take that one's wheels away everywhere. No setting allows only this one.
+                if all(canonicalize_name(b.name) != key for b in out.split):
+                    out.split.append(Build(name, None, on=registry.on, wheel_on=registry.wheel_on, direct=kind))
+                else:
+                    next(b for b in out.split if canonicalize_name(b.name) == key).direct = kind
+                continue
+            out.allowed.append(Build(name, version if isinstance(version, str) else None, direct=kind))
+            listed.add(key)
     else:
-        out.direct = [Build(p.name, p.version, direct=p.skip) for p in skipped if p.skip in ("path", "url", "editable")]
+        out.direct = [
+            Build(p.name, p.version, direct=p.skip)
+            for p in _packages(source)
+            if p.skip in ("path", "url", "editable") and not _is_wheel_name(p.name)
+        ]
     for builds in (out.allowed, out.split, out.missing):
         builds.sort(key=lambda b: b.name.lower())
     out.unknown.sort(key=str.lower)
@@ -221,7 +285,12 @@ def text_lines(
         width = max(len(f"{b.name} {b.version or ''}".strip()) for b in builds)
         for b in builds:
             name = f"{b.name} {b.version or ''}".strip().ljust(width)
-            if b in plan.split:
+            if b in plan.split and b.direct:
+                out.append(
+                    f"  {name}  built from its {b.direct} source, and the index's {b.name} has wheels → uv's "
+                    "settings go by name, so none lets only this one build"
+                )
+            elif b in plan.split:
                 if fix_cells is None:  # offline: --lockdown turns --fix on otherwise
                     way = "a way out needs PyPI: run without --offline"
                 elif cells := _cells(b, fix_cells):
@@ -234,26 +303,47 @@ def text_lines(
     else:
         out.append(f"No package builds from source on the {_count(plan.targets)} checked.")
     out.append("")
-    if plan.installer == UV:
-        out.append("To stop every other package from building, add this to pyproject.toml:")
+    if plan.installer == UV and plan.table:
+        out.append(
+            f"To stop every other package from building, add these keys to the {plan.table} table in {plan.file} "
+            "(start the table if there isn't one):"
+        )
+    elif plan.installer == UV:
+        out.append(f"To stop every other package from building, add these keys to {plan.file}:")
     else:
         out.append(f"To stop every other package from building, add these lines to {plan.file}, in this order:")
     out.append("")
     out.extend(f"  {code(line)}" for line in plan.settings())
     out.append("")
-    if plan.allowed:
-        listed = "no-binary-package" if plan.installer == UV else "--no-binary"
-        out.append(dim(f"A package in {listed} still builds, and always from source."))
-    if plan.split:
-        one = len(plan.split) == 1
-        it, has, verb = ("it", "has", "builds") if one else ("them", "have", "build")
+    if plan.shared:
         out.append(
             warn(
-                f"! Not complete: {', '.join(b.name for b in plan.split)} {has} a wheel on some targets and "
-                f"{verb} on others. Listing {it} would make {it} build everywhere, so give {it} a wheel first "
-                f"(the way out is above); until then these settings refuse to build {it}."
+                f"! uv reads this project's settings from {plan.file}, a parent folder's file, so they apply to every "
+                "project under that folder. A [tool.uv] table in the project's own pyproject.toml would hide that file."
             )
         )
+    if plan.allowed:
+        listed = "no-binary-package" if plan.installer == UV else "--no-binary"
+        out.append(
+            dim(
+                f"A package in {listed} still builds, always from source. What its build needs (setuptools, cmake, "
+                "...) then installs only from wheels, and wheelgap doesn't check that."
+            )
+        )
+    if plan.split:
+        index = [b.name for b in plan.split if not b.direct]
+        if index:
+            one = len(index) == 1
+            it, has, verb = ("it", "has", "builds") if one else ("them", "have", "build")
+            out.append(
+                warn(
+                    f"! Not complete: {', '.join(index)} {has} a wheel on some targets and {verb} on others. Listing "
+                    f"{it} would make {it} build everywhere, so give {it} a wheel first (the way out is above); until "
+                    f"then these settings refuse to build {it}."
+                )
+            )
+        if trees := [b.name for b in plan.split if b.direct]:
+            out.append(warn(f"! Not complete: the settings can't let {', '.join(trees)} build (see above)."))
     if plan.unknown:
         out.append(
             warn(
@@ -261,6 +351,8 @@ def text_lines(
                 f"{'it builds' if len(plan.unknown) == 1 else 'they build'}."
             )
         )
+    if plan.uncovered:
+        out.append(warn(f"! Not complete: {plan.uncovered}."))
     if plan.missing:
         names = ", ".join(f"{b.name} ({_labels(b.on, multi_py)})" for b in plan.missing[:5])
         if len(plan.missing) > 5:
@@ -270,8 +362,16 @@ def text_lines(
         names = ", ".join(b.name for b in plan.direct)
         out.append(
             dim(
-                f"pip still builds the requirements given by path, URL or -e, whatever --only-binary says: {names}. "
-                "uv pip refuses to build a path or URL one under these settings unless a --no-binary line names it."
+                "pip still builds a requirement given by path, URL or -e (unless it's a wheel), whatever "
+                f"--only-binary says, and what it installs in turn isn't checked here: {names}. uv pip refuses to "
+                "build a path or URL one under these settings unless a --no-binary line names it."
+            )
+        )
+    if plan.narrowed:
+        out.append(
+            dim(
+                "These cover the extras and groups this run checked. Without --extra, --group, --no-dev or "
+                "--only-group, wheelgap checks them all."
             )
         )
     out.append(
@@ -285,8 +385,8 @@ def text_lines(
     out.append(
         dim(
             'Once they\'re in, `wheelgap --fail-on missing` (or fail-on = "missing" in [tool.wheelgap]) is the gate: '
-            "the packages listed still show as source, and a change that adds one needing a build shows as missing "
-            "and fails it."
+            "the packages listed still show as source, and a change that adds an index package needing a build "
+            "shows it as missing and fails. wheelgap doesn't check git, path or URL dependencies."
         )
     )
     return out
@@ -305,12 +405,15 @@ def to_json(plan: Plan, multi_py: bool, fix_cells: list[fix.Cell] | None) -> dic
         "complete": plan.complete,
         "installer": plan.installer,
         "file": plan.file,
+        "table": plan.table,
+        "shared": plan.shared,
         "settings": "\n".join(plan.settings()) + "\n",
         "targets": [t.label(multi_py) for t in plan.targets],
         "allowed": [build_json(b) for b in plan.allowed],
         "split": [
             {
                 **build_json(b),
+                "builds_on": [t.label(multi_py) for t in b.on],
                 "wheel_on": [t.label(multi_py) for t in b.wheel_on],
                 "fix": {c.target.label(multi_py): fix.to_json(c) for c in _cells(b, fix_cells)}
                 if fix_cells is not None
@@ -323,4 +426,6 @@ def to_json(plan: Plan, multi_py: bool, fix_cells: list[fix.Cell] | None) -> dic
             {"name": b.name, "version": b.version, "on": [t.label(multi_py) for t in b.on]} for b in plan.missing
         ],
         "direct": [{"name": b.name, "source": b.direct} for b in plan.direct],
+        "uncovered": plan.uncovered,
+        "narrowed": plan.narrowed,
     }
