@@ -32,7 +32,9 @@ EXTERNAL_TOOL_FLAGS = frozenset(
         "--from",
         "--frozen",
         "--ignore-installed",
+        "--no-binary",  # pip's, in the settings `lockdown` prints
         "--locked",
+        "--only-binary",  # pip's, in the settings `lockdown` prints
         "--refresh",
         "--report",
         "--script",
