@@ -2794,16 +2794,20 @@ def metadata(*requires, name="parentpkg", version="1.0"):
 
 def held_lock(
     app_deps='[{ name = "parentpkg" }]',
+    app_requires='[{ name = "parentpkg", specifier = "==1.0" }]',
     parent_source='{ registry = "https://pypi.org/simple" }',
     parent_wheels=f'[{{ url = "{PYPI_FILES}/{PARENT_WHEEL}" }}]',
     parent_extra="",
     tail="",
 ):
-    """app -> parentpkg 1.0 -> childpkg 1.0, which only has an sdist; childpkg 2.0 has the wheels (CHILD_RELEASES)."""
+    """app -> parentpkg 1.0 -> childpkg 1.0, which only has an sdist; childpkg 2.0 has the wheels (CHILD_RELEASES).
+    By default the app pins parentpkg==1.0, so a hold on childpkg can't be lifted by upgrading parentpkg (#687)."""
     return (
         'version = 1\nrequires-python = ">=3.13"\n\n'
         '[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { editable = "." }\n'
-        f"dependencies = {app_deps}\n\n"
+        f"dependencies = {app_deps}\n"
+        + (f"\n[package.metadata]\nrequires-dist = {app_requires}\n" if app_requires is not None else "")
+        + "\n"
         f'[[package]]\nname = "parentpkg"\nversion = "1.0"\nsource = {parent_source}\n'
         'dependencies = [{ name = "childpkg" }]\n'
         + (f"wheels = {parent_wheels}\n" if parent_wheels is not None else "")
@@ -3021,3 +3025,59 @@ def test_fix_uv_lock_held_back_json_only_without_wheels(
     assert f"{pypi.index_url()}/parentpkg/1.0/json" in fake_pypi
     assert (HELD_WIN in out) is held
     assert ("childpkg 1.0 -> 2.0: win-arm64" in out) is not held
+
+
+@pytest.mark.parametrize(
+    "app_requires,tail",
+    [
+        (None, ""),  # the project doesn't name parentpkg
+        ('[{ name = "parentpkg", specifier = ">=1,<3" }]', ""),  # a range lets uv move it
+        ('[{ name = "parentpkg", specifier = "==1.*" }]', ""),  # a wildcard isn't one release
+    ],
+)
+def test_fix_uv_lock_held_back_parent_upgraded_with_it(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, app_requires, tail
+):
+    # #687: a parent from PyPI that the project doesn't pin to one release goes into the same uv lock command, so uv
+    # can pick a release of it that lets childpkg 2.0 in; the check line still names the release to land on.
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    (tmp_path / "uv.lock").write_text(held_lock(app_requires=app_requires, tail=tail), encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert HELD_WIN not in out
+    assert "childpkg 1.0 -> 2.0: win-arm64 (parentpkg requires childpkg==1.0, so upgrade parentpkg with it)" in out
+    assert "uv lock --upgrade-package childpkg --upgrade-package parentpkg" in out
+    assert (
+        "(parentpkg too, as its requirement holds back childpkg: uv picks its release), so check that it's at least "
+        "childpkg==2.0"
+    ) in out
+    assert "1 can be fixed by upgrading to an official release" in out
+    _, data, _ = gap_wheels_json(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    fix = next(p for p in data["packages"] if p["name"] == "childpkg")["fix"]["win-arm64"]
+    assert fix["kind"] == "upgrade" and fix["version"] == "2.0"
+    assert "--upgrade-package childpkg --upgrade-package parentpkg" in fix["how"]
+    assert data["fix_summary"]["upgrade"] == 1 and data["fix_summary"]["none"] == 0
+
+
+@pytest.mark.parametrize(
+    "app_requires,tail",
+    [
+        ('[{ name = "parentpkg", specifier = "==1.0" }]', ""),  # the project pins it
+        ('[{ name = "parentpkg", specifier = "===1.0" }]', ""),
+        # a pin under a marker that doesn't hold here still counts: anything unsure stays held
+        ('[{ name = "parentpkg", specifier = "==1.0", marker = "sys_platform == \'linux\'" }]', ""),
+        (None, '\n[manifest]\nconstraints = [{ name = "parentpkg", specifier = "==1.0" }]\n'),
+        (None, '\n[manifest]\noverrides = [{ name = "parentpkg", specifier = "==1.0" }]\n'),
+    ],
+)
+def test_fix_uv_lock_held_back_parent_pinned_stays_held(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, app_requires, tail
+):
+    # #687: a parent the project pins to one release (a constraint or override too) can't be upgraded
+    # by name, so the gap stays under "No fix yet", naming it.
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    (tmp_path / "uv.lock").write_text(held_lock(app_requires=app_requires, tail=tail), encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert f"{HELD_WIN} (its 2.0 has the wheel, but parentpkg requires childpkg==1.0:" in out
+    assert "--upgrade-package parentpkg" not in out

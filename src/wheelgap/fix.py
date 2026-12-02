@@ -78,7 +78,8 @@ class Cell:
     # UPGRADE: when the release was uploaded after uv's exclude-newer for the package (#822), the cutoff and the time
     # it must be moved past (the upload of the release's last live file); uv can't pick the release before then.
     cutoff: tuple[datetime, datetime] | None = None
-    # HELD_BACK: the packages whose requirement on it leaves `version` out, with that requirement
+    # HELD_BACK: the packages whose requirement on it leaves `version` out, with that requirement. UPGRADE (a uv.lock,
+    # #687): those packages, which the project doesn't pin to one release, so uv lock upgrades them with it.
     held: tuple[tuple[str, str], ...] = ()
     # NONE with a NO_FIX reason, --build-info: what to install to build it from source on the target's distro
     build: SystemPackages | None = None
@@ -134,6 +135,11 @@ def plan(
                     blockers = held_by(r, t, source, newer)
                 elif source.uv_packages is not None:
                     blockers = parents.held_by(r, t, source, found.wheeled.get(t, ()))
+            if blockers and found is not None and t in found.found and _movable(source, blockers):
+                # #687: in a uv.lock, a parent from an index that the project doesn't pin to one release goes into the
+                # same uv lock --upgrade-package command, and uv picks a release of it that lets the newer one in.
+                cells.append(Cell(r, t, source, UPGRADE, version=found.found[t], fill=fill, held=blockers))
+                continue
             if blockers:
                 # Another package in the tree requires a range that leaves the upgrade out (#821, #840).
                 if fill is not None:
@@ -173,6 +179,44 @@ def plan(
                 reason = NO_NEWER
             cells.append(Cell(r, t, source, NONE, reason=reason, abi3_only=abi3_only(r, t)))
     return cells
+
+
+def _movable(source: Source, blockers: tuple[tuple[str, str], ...]) -> bool:
+    """A uv.lock (#687): whether every package holding a gap package back can be upgraded with it by name: each one
+    is locked only from an index (not a path, a git repository or a URL, whose requirements upgrading doesn't change),
+    and nothing the project or the lock's [manifest] writes for it pins one release (`==` without a wildcard, or
+    `===`), whatever its marker. No override replaces its requirement either. Anything unsure is not movable."""
+    if source.kind != "uv" or source.uv_packages is None:
+        return False
+    for parent in dict.fromkeys(p for p, _ in blockers):
+        key = canonicalize_name(parent)
+        locked = [
+            p for p in source.uv_packages if isinstance(p.get("name"), str) and canonicalize_name(p["name"]) == key
+        ]
+        if not locked or any(not isinstance(p.get("source"), dict) or "registry" not in p["source"] for p in locked):
+            return False
+        entries = _uv_entries(source, key)
+        if entries is None:
+            return False
+        if source.uv_script is not None:  # a script's lock records its block's requirements in [manifest]
+            manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
+            listed = manifest.get("requirements", [])
+            entries += (
+                [(None, e) for e in listed if isinstance(e, dict) and _key(e) == key]
+                if isinstance(listed, list)
+                else []
+            )
+        for _, e in entries:
+            spec = e.get("specifier", "")
+            if not isinstance(spec, str):
+                return False
+            try:
+                specs = SpecifierSet(spec)
+            except InvalidSpecifier:
+                return False
+            if any(s.operator == "===" or s.operator == "==" and not s.version.endswith(".*") for s in specs):
+                return False
+    return True
 
 
 def _buildable(c: Cell) -> bool:
@@ -1119,9 +1163,21 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
     if kind == "uv":
         # Bare names: uv applies NAME==VERSION to every Python the lock covers, so a release whose Requires-Python
         # leaves out an older one in requires-python makes the lock unsatisfiable; a bare name upgrades each fork.
-        bare = " ".join(f"--upgrade-package {n}" for n in dict.fromkeys(c.row.package.name for c in cells))
+        # #687: the packages whose requirement holds one back are upgraded with it, and uv picks their release.
+        movers = list(dict.fromkeys(p for c in cells for p, _ in c.held))
+        bare = " ".join(
+            f"--upgrade-package {n}" for n in dict.fromkeys([*(c.row.package.name for c in cells), *movers])
+        )
+        also = ""
+        if movers:
+            one = len(movers) == 1
+            held_names = ", ".join(map(code, dict.fromkeys(c.row.package.name for c in cells if c.held)))
+            also = (
+                f" ({', '.join(map(code, movers))} too, as {'its' if one else 'their'} requirement holds back "
+                f"{held_names}: uv picks {'its' if one else 'their'} release)"
+            )
         check = (
-            f": uv moves each to the newest release your constraints allow, so check that it's at least "
+            f": uv moves each to the newest release your constraints allow{also}, so check that it's at least "
             f"{', '.join(map(code, pins))}, then run wheelgap again."
         )
         # The project's or script's own pin or upper bound that leaves the release out: uv lock --upgrade-package
@@ -1140,6 +1196,7 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
             if wanted is None:
                 held.append(c)
                 relax.update(dict.fromkeys(lock_requirements(c)))
+        upgrade += movers
         if found or relax:
             steps = []
             per_file: dict[tuple[str, bool], list[Edit]] = {}
@@ -1465,6 +1522,12 @@ def _notes(c: Cell, code: Callable[[str], str]) -> tuple[str, ...]:
         notes.append(cutoff_text(c, code))
     if transitive(c.row, c.target, c.source) and (through := c.row.direct_via.get(c.target)):
         notes.append(f"a dependency of {', '.join(map(code, through))}")
+    if c.kind == UPGRADE and c.held:  # #687: what holds it back, which the command upgrades too
+        parents = list(dict.fromkeys(p for p, _ in c.held))
+        notes.append(
+            "; ".join(f"{code(p)} requires {code(req)}" for p, req in c.held)
+            + f", so upgrade {', '.join(map(code, parents))} with it"
+        )
     return tuple(notes)
 
 
