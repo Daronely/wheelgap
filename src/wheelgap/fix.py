@@ -135,7 +135,13 @@ def plan(
                     blockers = held_by(r, t, source, newer)
                 elif source.uv_packages is not None:
                     blockers = parents.held_by(r, t, source, found.wheeled.get(t, ()))
-            if blockers and found is not None and t in found.found and _movable(source, blockers, t, parents):
+            if (
+                blockers
+                and found is not None
+                and t in found.found
+                and _movable(source, blockers, t, parents)
+                and _parents_read(source, r.package.key, t, parents)
+            ):
                 # #687: in a uv.lock, a parent from an index that the project doesn't pin to one release goes into the
                 # same uv lock --upgrade-package command, and uv picks a release of it that lets the newer one in.
                 cells.append(Cell(r, t, source, UPGRADE, version=found.found[t], fill=fill, held=blockers))
@@ -228,13 +234,14 @@ def _movable(
 
 
 def _free_in_lock(source: Source, key: str, target: Target, parents: UvParents) -> bool:
-    """Whether no locked package installed on `target` (other than the project's own members, which _uv_entries
-    reads) that lists `key` among its dependencies, under any extra or marker, requires an upper bound on it (see
-    _caps), and every such package's requirements could be read."""
+    """Whether no locked package (other than the project's own members, which _uv_entries reads) that lists `key`
+    among its dependencies, under any extra or marker, requires an upper bound on it (see _caps), and every such
+    package's requirements could be read. Every one counts, not only those installed on `target`: uv lock resolves
+    for every platform and Python at once, so a bound from a package installed only on Linux holds on Windows too."""
     packages = source.uv_packages or []
     if len(packages) != len(source.packages):
         return False
-    for i in sorted(parents.installed(source, target)):
+    for i in range(len(packages)):
         p = packages[i]
         src, name = p.get("source"), p.get("name")
         if not isinstance(src, dict) or not isinstance(name, str):
@@ -250,6 +257,30 @@ def _free_in_lock(source: Source, key: str, target: Target, parents: UvParents) 
             continue
         requires = parents._requires_of(source, i, target)
         if requires is None or any(k == key and _caps(spec) for k, spec, _ in requires if spec):
+            return False
+    return True
+
+
+def _parents_read(source: Source, key: str, target: Target, parents: UvParents) -> bool:
+    """Whether every locked package installed on `target` that lists `key` among its dependencies had requirements
+    that could be read. UvParents.held_by skips one it can't read, so a gap held back by it as well as by a movable
+    parent would otherwise get an upgrade that can't land (#687): anything unsure stays under "No fix yet"."""
+    packages = source.uv_packages or []
+    if len(packages) != len(source.packages):
+        return False
+    for i in sorted(parents.installed(source, target)):
+        p = packages[i]
+        src, name = p.get("source"), p.get("name")
+        if not isinstance(src, dict) or not isinstance(name, str):
+            return False
+        if "editable" in src or "virtual" in src or canonicalize_name(name) == key:
+            continue
+        listed = p.get("dependencies", [])
+        edges = [d for d in listed if isinstance(d, dict)] if isinstance(listed, list) else []
+        optional = p.get("optional-dependencies", {})
+        for group in optional.values() if isinstance(optional, dict) else []:
+            edges += [d for d in group if isinstance(d, dict)] if isinstance(group, list) else []
+        if any(_key(d) == key for d in edges) and parents._requires_of(source, i, target) is None:
             return False
     return True
 

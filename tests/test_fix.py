@@ -3121,3 +3121,44 @@ def test_fix_uv_lock_held_back_parent_pinned_by_another_locked_package(
     _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
     assert (HELD_WIN in out) is held
     assert ("--upgrade-package childpkg --upgrade-package parentpkg" in out) is not held
+
+
+def test_fix_uv_lock_held_back_parent_capped_on_another_platform_stays_held(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch
+):
+    # #687: uv lock resolves for every platform at once, so pkgx's parentpkg<2 holds parentpkg back on Windows too,
+    # though pkgx is only installed on Linux: the hold stays.
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    pkgx = (
+        '\n[[package]]\nname = "pkgx"\nversion = "0.1.0"\nsource = { directory = "libs/pkgx" }\n'
+        'dependencies = [{ name = "parentpkg" }]\n\n[package.metadata]\n'
+        'requires-dist = [{ name = "parentpkg", specifier = "<2" }]\n'
+    )
+    app_deps = '[{ name = "parentpkg" }, { name = "pkgx", marker = "sys_platform == \'linux\'" }]'
+    (tmp_path / "uv.lock").write_text(held_lock(app_deps=app_deps, app_requires=None, tail=pkgx), encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert HELD_WIN in out
+    assert "--upgrade-package parentpkg" not in out
+
+
+@pytest.mark.parametrize("body,held", [(None, True), (metadata("childpkg>=1", name="qpkg"), False)])
+def test_fix_uv_lock_held_back_other_parent_unread_stays_held(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, body, held
+):
+    # #687: qpkg also requires childpkg. When its metadata can't be read it may hold childpkg at 1.0 as well, so
+    # upgrading parentpkg alone isn't claimed to land 2.0; once it's read and leaves 2.0 open, the upgrade is given.
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    if body is not None:
+        meta.files["qpkg-1.0-py3-none-any.whl.metadata"] = body
+    qpkg = (
+        '\n[[package]]\nname = "qpkg"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+        'dependencies = [{ name = "childpkg" }]\n'
+        f'wheels = [{{ url = "{PYPI_FILES}/qpkg-1.0-py3-none-any.whl" }}]\n'
+    )
+    app_deps = '[{ name = "parentpkg" }, { name = "qpkg" }]'
+    (tmp_path / "uv.lock").write_text(held_lock(app_deps=app_deps, app_requires=None, tail=qpkg), encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert (HELD_WIN in out) is held
+    assert ("--upgrade-package childpkg --upgrade-package parentpkg" in out) is not held
