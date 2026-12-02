@@ -33,7 +33,7 @@ from packaging.utils import canonicalize_name
 
 from . import fix
 from .check import Row, Status
-from .sources import _UV_BUILD_RESTRICTIONS, Source, SourceError, _find_uv_settings
+from .sources import _UV_BUILD_RESTRICTIONS, Source, SourceError, _find_uv_settings, _input_folder
 from .targets import PLATFORMS, Target
 
 UV, PIP = "uv", "pip"
@@ -112,7 +112,7 @@ def uv_settings_file(source: Source) -> tuple[Path, dict] | None:
     """The file uv reads this uv.lock's project settings from, as uv finds it, and its settings."""
     if source.path is None:
         return None
-    folder = source.path.parent
+    folder = _input_folder(source.path)
     return _find_uv_settings(folder, folder / "pyproject.toml")
 
 
@@ -137,8 +137,9 @@ def plan(source: Source, rows: list[Row], targets: list[Target]) -> Plan:
             config = found[0]
             # uv reads one settings file: a uv.toml beside the lock wins over pyproject.toml, and a parent folder's
             # file counts when the project has none of its own (adding a [tool.uv] table here would hide it).
-            out.file = config.name if config.parent == source.path.parent else str(config)
-            out.shared = config.parent != source.path.parent
+            here = _input_folder(source.path)
+            out.file = config.name if config.parent == here else str(config)
+            out.shared = config.parent != here
             out.table = None if config.name == "uv.toml" else "[tool.uv]"
     else:
         out = Plan(PIP, source.shown, can_build)
@@ -201,10 +202,7 @@ def plan(source: Source, rows: list[Row], targets: list[Target]) -> Plan:
             if registry is not None and registry.wheel_on:
                 # The same name from an index has wheels: uv's settings go by name, so letting this one build
                 # would take that one's wheels away everywhere. No setting allows only this one.
-                if all(canonicalize_name(b.name) != key for b in out.split):
-                    out.split.append(Build(name, None, on=registry.on, wheel_on=registry.wheel_on, direct=kind))
-                else:
-                    next(b for b in out.split if canonicalize_name(b.name) == key).direct = kind
+                out.split.append(Build(name, None, on=registry.on, wheel_on=registry.wheel_on, direct=kind))
                 continue
             out.allowed.append(Build(name, version if isinstance(version, str) else None, direct=kind))
             listed.add(key)
@@ -214,6 +212,8 @@ def plan(source: Source, rows: list[Row], targets: list[Target]) -> Plan:
             for p in _packages(source)
             if p.skip in ("path", "url", "editable") and not _is_wheel_name(p.name)
         ]
+        if out.direct and out.uncovered is None:
+            out.uncovered = "what the path, URL and -e requirements install in turn wasn't checked"
     for builds in (out.allowed, out.split, out.missing):
         builds.sort(key=lambda b: b.name.lower())
     out.unknown.sort(key=str.lower)

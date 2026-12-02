@@ -145,14 +145,29 @@ def test_settings_go_where_uv_reads_them(capsys, tmp_path):
     assert "add these keys to uv.toml:\n\n  no-build = true\n" in out
 
 
-def test_a_parent_folders_settings_file_is_named_and_flagged(capsys, tmp_path):
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_parent_folders_settings_file_is_named_and_flagged(capsys, monkeypatch, tmp_path, relative):
+    """Also for `wheelgap lockdown uv.lock` run in the project, whose Path("uv.lock").parent has no parents."""
     (tmp_path / "uv.toml").write_text("# shared uv settings\n", encoding="utf-8")
     project = tmp_path / "app"
     project.mkdir()
     lock = _uv_project(project, _app("sdistonly"), _pkg("sdistonly", "1.0"))
+    if relative:
+        monkeypatch.chdir(project)
+        lock = "uv.lock"
     code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--json")
     data = json.loads(out)["lockdown"]
-    assert (data["file"], data["table"], data["shared"]) == (str(tmp_path / "uv.toml"), None, True)
+    assert (data["file"], data["table"], data["shared"]) == (str(tmp_path.resolve() / "uv.toml"), None, True)
+
+
+def test_a_parent_folders_build_setting_is_refused_from_a_relative_path(capsys, monkeypatch, tmp_path):
+    (tmp_path / "uv.toml").write_text("no-build = false\n", encoding="utf-8")
+    project = tmp_path / "app"
+    project.mkdir()
+    _uv_project(project, _app())
+    monkeypatch.chdir(project)
+    code, _, err = run(capsys, "lockdown", "uv.lock", *LINUX_WIN, "--offline")
+    assert code == 2 and "uv.toml sets no-build" in err
 
 
 def test_a_source_tree_sharing_a_name_with_an_index_package_with_wheels_is_split(capsys, tmp_path):
@@ -300,6 +315,16 @@ def test_refuses_other_outputs(capsys, tmp_path, flag, message):
         run(capsys, "lockdown", _uv_project(tmp_path, _app()), flag, "--fix")
     assert e.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_with_deps_a_direct_requirement_still_leaves_the_plan_incomplete():
+    targets = build_targets(["3.13"], ["linux-x86_64"])
+    known, local = Package("known", "1.0"), Package("./vendored", None, skip="editable")
+    rows = [Row(known, {targets[0]: Status.SOURCE})]
+    source = Source("requirements.txt", [known, local], kind="requirements", deps_paths={})
+    plan = lockdown.plan(source, rows, targets)
+    assert plan.uncovered == "what the path, URL and -e requirements install in turn wasn't checked"
+    assert not plan.complete
 
 
 def test_an_unknown_package_makes_the_plan_incomplete():

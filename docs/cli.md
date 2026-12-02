@@ -958,7 +958,8 @@ code 1, or 0 with [`--exit-zero`](#exit-zero)) when:
   so none lets only that one build;
 - a package couldn't be looked up;
 - a requirements file was checked without what it installs in turn: run with [`--deps`](#deps), or on a file with a
-  `--hash` for every requirement, which pip installs nothing beyond.
+  `--hash` for every requirement, which pip installs nothing beyond. A path, URL or `-e` requirement's own
+  dependencies are never checked, so one of those leaves the settings incomplete too.
 
 The settings hold for the targets checked, at the glibc, musl and macOS versions checked: a package may need a build
 on another platform or Python, or on an older glibc, where its wheel doesn't fit. Check every target you install on.
