@@ -257,7 +257,7 @@ def _cut_off(source: Source, key: str) -> bool:
     per = options.get("exclude-newer-package", {})
     if not isinstance(per, dict):
         return True
-    named = {canonicalize_name(n): v for n, v in per.items() if isinstance(n, str)}
+    named: dict[str, object] = {canonicalize_name(n): v for n, v in per.items() if isinstance(n, str)}
     if key in named:
         return named[key] is not False
     return options.get("exclude-newer-span") is not None or options.get("exclude-newer") is not None

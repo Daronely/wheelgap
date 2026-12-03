@@ -3037,7 +3037,7 @@ def test_fix_uv_lock_held_back_json_only_without_wheels(
         (
             None,
             '\n[options]\nexclude-newer = "2030-01-01T00:00:00Z"\n\n'
-            "[options.exclude-newer-package]\nparentpkg = false\n",
+            "[options.exclude-newer-package]\nparentpkg = false\nchildpkg = false\n",
         ),
     ],
 )
@@ -3089,8 +3089,13 @@ def test_fix_uv_lock_held_back_parent_upgraded_with_it(
         (None, '\n[[manifest.dependency-metadata]]\nname = "otherpkg"\nrequires-dist = ["childpkg==1.0"]\n'),
         # an exclude-newer that reaches parentpkg may rule out every release of it that lets childpkg 2.0 in
         (None, '\n[options.exclude-newer-package]\nparentpkg = "2024-01-01T00:00:00Z"\n'),
-        (None, '\n[options]\nexclude-newer = "2030-01-01T00:00:00Z"\n'),
-        (None, '\n[options]\nexclude-newer-span = "P1D"\n'),
+        # ... or every package (childpkg exempt, so its 2.0 stays in view)
+        (
+            None,
+            '\n[options]\nexclude-newer = "2030-01-01T00:00:00Z"\n\n'
+            "[options.exclude-newer-package]\nchildpkg = false\n",
+        ),
+        (None, '\n[options]\nexclude-newer-span = "P1D"\n\n[options.exclude-newer-package]\nchildpkg = false\n'),
     ],
 )
 def test_fix_uv_lock_held_back_parent_pinned_stays_held(
