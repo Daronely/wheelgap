@@ -3096,6 +3096,10 @@ def test_fix_uv_lock_held_back_parent_upgraded_with_it(
             "[options.exclude-newer-package]\nchildpkg = false\n",
         ),
         (None, '\n[options]\nexclude-newer-span = "P1D"\n\n[options.exclude-newer-package]\nchildpkg = false\n'),
+        # uv's lowest resolution modes keep the lowest release of the holder its constraints allow, so naming it in
+        # --upgrade-package doesn't move it
+        (None, '\n[options]\nresolution-mode = "lowest-direct"\n'),
+        (None, '\n[options]\nresolution-mode = "lowest"\n'),
     ],
 )
 def test_fix_uv_lock_held_back_parent_pinned_stays_held(

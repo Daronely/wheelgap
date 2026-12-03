@@ -203,10 +203,17 @@ def _movable(
     is locked only from an index (not a path, a git repository or a URL, whose requirements upgrading doesn't change),
     nothing the project or the lock's [manifest] (requirements, dependency groups, constraints) writes for it bounds
     it from above (see _caps), whatever its marker, no override replaces its requirement, the lock's [manifest] has
-    no dependency-metadata at all (uv uses it instead of the requirements wheelgap reads), and no other locked
-    package installed on `target` that names it requires an upper bound on it, or has requirements that can't be
-    read. Anything unsure is not movable."""
+    no dependency-metadata at all (uv uses it instead of the requirements wheelgap reads), the lock's [options] set no
+    resolution-mode but `highest`, and no other locked package that names it, on any platform, requires an upper
+    bound on it or has requirements that can't be read. Anything unsure is not movable."""
     if source.kind != "uv" or source.uv_packages is None:
+        return False
+    # uv's `lowest` and `lowest-direct` resolution modes pick the lowest release the constraints allow, not the newest,
+    # so upgrading the holder by name can leave it where it is: anything but the default `highest` stays held.
+    options = source.uv_options
+    if options is not None and (
+        not isinstance(options, dict) or options.get("resolution-mode", "highest") != "highest"
+    ):
         return False
     for parent in dict.fromkeys(p for p, _ in blockers):
         key = canonicalize_name(parent)
