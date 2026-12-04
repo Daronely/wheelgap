@@ -834,14 +834,18 @@ Following the usual output, say how to fix each gap cell (a package on a target,
    pre-release, and keeping a wheel on every target the package has one on now), with what to run or change for the
    input: `uv lock --upgrade-package NAME` for a uv.lock (`uv lock --script SCRIPT --upgrade-package NAME` for a
    script's lock; a bare name, since uv applies `NAME==VERSION` to every Python the lock covers, then check it reached
-   VERSION; when another locked package's requirement rules the release out, and that package comes from an index and
-   nothing bounds it from above (no `<`, `<=`, `~=`, `==` or `===` in the project's requirements, the lock's
-   `[manifest]` or another locked package's requirements, and no override), the project declares no
-   `dependency-metadata`, no `exclude-newer` reaches that package, the lock's `resolution-mode` is the default
-   `highest`, and every other locked package that
-   requires the gap package, on any platform, could be read and lets VERSION in, its name goes into the same command, so
-   uv picks a release of it that lets the newer one in; wheelgap doesn't look up that package's releases, so the
-   check that the gap package reached VERSION is what proves it), the new pins for a requirements file, in the file whose line pins the package (a `-r` include's own file;
+   VERSION; when another locked package's requirement rules the release out, its name goes into the same command when
+   all of these hold: that package comes from PyPI; nothing bounds it from above (no `<`, `<=`, `~=`, `==` or `===`
+   in the project's requirements, the lock's `[manifest]` or another locked package's requirements, and no
+   override); the project declares no `dependency-metadata`; uv resolves as it does by default (no `resolution`
+   but `highest`, no `fork-strategy` but `requires-python`, and no `prerelease = "allow"`, in the lock's `[options]`
+   or the project's `[tool.uv]` or `uv.toml`, and no specifier asking for a pre-release of it); every other locked
+   package that requires the gap package, on any platform, could be read and lets VERSION in; and the release of it
+   uv would pick, looked up on pypi.org (its newest final, non-yanked release uploaded before any `exclude-newer` for
+   it, that the specifiers on it allow and whose `Requires-Python` admits the lowest Python the lock covers), lets
+   VERSION in under every marker and extra, admits the target's Python and keeps a wheel on every target the locked
+   release has one on. The check that the gap package reached VERSION is still what proves it, since wheelgap
+   doesn't resolve), the new pins for a requirements file, in the file whose line pins the package (a `-r` include's own file;
    for one that pins hashes, `pip-compile --upgrade-package NAME==VERSION` or `uv pip compile --upgrade-package
    NAME==VERSION` to regenerate it), `poetry update NAME` or
    `pdm update NAME` for those locks (they stay within `pyproject.toml`'s constraints, so check the release they pick),
@@ -864,8 +868,11 @@ Following the usual output, say how to fix each gap cell (a package on a target,
 3. **No fix yet**, with the reason (no newer release has a wheel; every one that has drops a wheel elsewhere, naming
    what the nearest one drops; `--no-binary`; or, with `--deps` or for a uv.lock, a package whose newer release with
    the wheel another package in the resolved tree rules out, naming that package and its requirement to upgrade or
-   relax instead, which for a uv.lock is only when that package isn't from an index or something bounds it from
-   above (see above); a
+   relax instead, which for a uv.lock is only when it can't be upgraded with the gap package as above: it isn't from
+   PyPI, something bounds it from above, the project declares `dependency-metadata`, a `resolution`, `fork-strategy`
+   or `prerelease` setting isn't uv's default, no release of it that uv would pick lets the newer one in (or its
+   `Requires-Python` leaves out the target's Python, or it drops a wheel the locked release has), or its releases
+   couldn't be looked up on pypi.org (a failed fetch, or the lookups out of time); a
    dependency that only a `-c` constraint or `exclude-newer` holds back gets the upgrade, with that to change, and
    no line of its own to edit), the package's issue tracker where no newer release has a wheel, and,
    on a free-threaded target whose release has only abi3 wheels, a line saying so. For a uv.lock, when what the newer
