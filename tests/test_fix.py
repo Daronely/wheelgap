@@ -3779,3 +3779,67 @@ def test_structured_fix_commands_refuse_two_edits_of_one_requirement(tmp_path, m
     (step,) = fix.commands_json(cells, False)
     assert step["command"] == ["uv", "lock"] and step["then"] == [["uv", "sync"]]
     assert step["edits"] == [{"file": pyproject, "from": "x<2", "to": "x>=3", "script": False}]
+
+
+@pytest.mark.parametrize(
+    "marker,held",
+    [
+        # uv 0.13.1 drops a requirement under an extra nothing asks for, and one whose marker can't hold for the lock's
+        # Pythons, and picks parentpkg 3.0 (which pins childpkg==1.0): wheelgap can't tell such a bound apart, so the
+        # hold stays rather than apply <3 and pick 2.0
+        ("extra == 'foo'", True),
+        ("python_version < '3.10'", True),
+        ("python_full_version < '3.13.1'", True),  # holds for 3.13.0, not a later patch release
+        ("sys_platform == 'win32' or python_version < '3.10'", False),  # the platform part is applied, as below
+        # one that holds for every Python the lock covers, or only narrows the platform, is applied: uv picks 2.0
+        ("python_version >= '3.10'", False),
+        ("sys_platform == 'linux'", False),
+        ("sys_platform == 'linux' and python_full_version >= '3.10'", False),
+    ],
+)
+def test_fix_uv_lock_held_back_parent_bound_under_a_marker(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, marker, held
+):
+    # #687: capper requires parentpkg, and parentpkg<3 under a marker. Checked with uv 0.13.1 on the same releases.
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    meta.files["parentpkg-3.0-py3-none-any.whl.metadata"] = metadata("childpkg==1.0", version="3.0")
+    releases = {
+        "1.0": [on_pypi(PARENT_WHEEL)],
+        "2.0": [on_pypi(PARENT_NEW_WHEEL)],
+        "3.0": [on_pypi("parentpkg-3.0-py3-none-any.whl")],
+    }
+    parent_on_pypi(monkeypatch, meta, releases=releases)
+    capper = (
+        '\n[[package]]\nname = "capper"\nversion = "0.1.0"\nsource = { directory = "libs/capper" }\n'
+        'dependencies = [{ name = "parentpkg" }]\n\n[package.metadata]\nrequires-dist = [\n'
+        '    { name = "parentpkg" },\n'
+        f'    {{ name = "parentpkg", specifier = "<3", marker = "{marker}" }},\n]\n'
+    )
+    lock = held_lock(app_deps='[{ name = "capper" }, { name = "parentpkg" }]', app_requires=None, tail=capper)
+    (tmp_path / "uv.lock").write_text(lock, encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert (HELD_WIN in out) is held
+    assert ("uv lock --upgrade-package childpkg --upgrade-package parentpkg" in out) is not held
+
+
+@pytest.mark.parametrize("marker,held", [("extra == 'foo'", True), ("python_version < '3.10'", True), (None, False)])
+def test_fix_uv_lock_held_back_parent_project_bound_under_a_marker(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, marker, held
+):
+    # #687: the project's own bound on parentpkg under an extra or a Python marker is just as unsure.
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    meta.files["parentpkg-3.0-py3-none-any.whl.metadata"] = metadata("childpkg==1.0", version="3.0")
+    releases = {
+        "1.0": [on_pypi(PARENT_WHEEL)],
+        "2.0": [on_pypi(PARENT_NEW_WHEEL)],
+        "3.0": [on_pypi("parentpkg-3.0-py3-none-any.whl")],
+    }
+    parent_on_pypi(monkeypatch, meta, releases=releases)
+    where = "" if marker is None else f', marker = "{marker}"'
+    app_requires = f'[{{ name = "parentpkg" }}, {{ name = "parentpkg", specifier = "<3"{where} }}]'
+    (tmp_path / "uv.lock").write_text(held_lock(app_requires=app_requires), encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert (HELD_WIN in out) is held
+    assert ("--upgrade-package parentpkg" in out) is not held

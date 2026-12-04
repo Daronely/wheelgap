@@ -836,13 +836,15 @@ Following the usual output, say how to fix each gap cell (a package on a target,
    script's lock; a bare name, since uv applies `NAME==VERSION` to every Python the lock covers, then check it reached
    VERSION; when another locked package's requirement rules the release out, its name goes into the same command when
    all of these hold: that package comes from PyPI; nothing pins it (no `==`, `==X.*` or `===` in the project's
-   requirements, the lock's `[manifest]` or another locked package's requirements, and no override); the project
+   requirements, the lock's `[manifest]` or another locked package's requirements, and no override); every one of
+   those requirements could be read, and none of their bounds on it sits under a marker that names an extra or a
+   Python version that doesn't hold for every Python the lock covers (uv may drop such a bound); the project
    declares no `dependency-metadata`; uv resolves as it does by default (no `resolution` but `highest`, no
    `fork-strategy` but `requires-python`, and no `prerelease = "allow"`, in the lock's `[options]` or the project's
    `[tool.uv]` or `uv.toml`, and no specifier asking for a pre-release of it); every other locked package that
    requires the gap package, on any platform, could be read and lets VERSION in; and the release of it uv would
    pick, looked up on pypi.org (its newest final, non-yanked release uploaded before any `exclude-newer` for it that
-   every specifier on it allows, bounds such as `<3` included, whatever their markers, as uv applies them), lets
+   every specifier on it allows, bounds such as `<3` included, on every platform, as uv applies them), lets
    VERSION in under every marker and extra, admits both the lowest Python the lock covers (otherwise uv forks the
    lock by Python, which wheelgap doesn't follow) and the target's Python, keeps a wheel on every target the locked
    release has one on, and accepts the locked release of every other package it requires. The check that the gap
@@ -870,8 +872,10 @@ Following the usual output, say how to fix each gap cell (a package on a target,
    what the nearest one drops; `--no-binary`; or, with `--deps` or for a uv.lock, a package whose newer release with
    the wheel another package in the resolved tree rules out, naming that package and its requirement to upgrade or
    relax instead, which for a uv.lock is only when it can't be upgraded with the gap package as above: it isn't from
-   PyPI, something pins it, the project declares `dependency-metadata`, a `resolution`, `fork-strategy` or
-   `prerelease` setting isn't uv's default, another locked package that requires the gap package couldn't be read or
+   PyPI, something pins it, a locked package that requires it couldn't be read, a bound on it sits under a marker
+   that names an extra or a Python version not every Python of the lock meets, the project declares
+   `dependency-metadata`, a `resolution`, `fork-strategy` or `prerelease` setting isn't uv's default, a specifier
+   asks for a pre-release of it, another locked package that requires the gap package couldn't be read or
    leaves the newer release out, the release of it uv would pick doesn't let the newer one in (or its
    `Requires-Python` leaves out the lock's lowest Python or the target's, it drops a wheel the locked release has,
    or it needs a release of another package other than the locked one), or its releases weren't looked up on

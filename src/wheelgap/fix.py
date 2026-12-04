@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
+from packaging.markers import Marker
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
@@ -34,7 +35,18 @@ from packaging.version import InvalidVersion, Version
 
 from . import cache, gapwheels, pypi
 from .build import RUST, BuildInfo, SystemPackages, system_packages
-from .check import ABI3_ON_FREETHREADED, Row, Status, marker_value, reachable, rejection
+from .check import (
+    ABI3_ON_FREETHREADED,
+    Row,
+    Status,
+    _parsed_marker,
+    _quote,
+    _Value,
+    _Variable,
+    marker_value,
+    reachable,
+    rejection,
+)
 from .cutoff import before_cutoff, current_time, describe, is_duration, parse_cutoff
 from .deps import METADATA_MAX_BYTES, _os_family
 from .origin import known_pypi
@@ -271,11 +283,12 @@ def _default_resolution(source: Source) -> bool:
 
 
 def _holder_specs(source: Source, key: str, target: Target, parents: UvParents) -> list[str] | None:
-    """A uv.lock (#687): every specifier uv applies to the holding package `key` when it upgrades it, whatever its
-    marker or extra: the project's own requirements and dependency groups, the lock's [manifest] requirements,
-    dependency groups and constraints, and the requirements of every other locked package that lists it among its
-    dependencies, on any platform (uv lock resolves for every platform and Python at once, so a bound from a package
-    installed only on Linux holds on Windows too). None when an override replaces them or one can't be read."""
+    """A uv.lock (#687): every specifier uv applies to the holding package `key` when it upgrades it: the project's own
+    requirements and dependency groups, the lock's [manifest] requirements, dependency groups and constraints, and
+    the requirements of every other locked package that lists it among its dependencies, on any platform (uv lock
+    resolves for every platform and Python at once, so a bound from a package installed only on Linux holds on Windows
+    too). None when an override replaces them, one can't be read, or one's marker leaves unsure whether uv applies it
+    at all (see _bound_applies): neither applying it nor leaving it out is safe then."""
     entries = _uv_entries(source, key)
     if entries is None:
         return None
@@ -289,8 +302,10 @@ def _holder_specs(source: Source, key: str, target: Target, parents: UvParents) 
         )
     specs = []
     for _, e in entries:
-        spec = e.get("specifier", "")
-        if not isinstance(spec, str):
+        spec, marker = e.get("specifier", ""), e.get("marker")
+        if not isinstance(spec, str) or (marker is not None and not isinstance(marker, str)):
+            return None
+        if spec and not _bound_applies(marker, source):
             return None
         specs.append(spec)
     packages = source.uv_packages or []
@@ -308,8 +323,87 @@ def _holder_specs(source: Source, key: str, target: Target, parents: UvParents) 
         requires = parents._requires_of(source, i, target)
         if requires is None:
             return None
-        specs += [spec for k, spec, _ in requires if k == key and spec]
+        for k, spec, marker in requires:
+            if k == key and spec:
+                if not _bound_applies(marker, source):
+                    return None
+                specs.append(spec)
     return specs
+
+
+_PYTHON_MARKERS = frozenset({"python_version", "python_full_version"})
+
+
+def _bound_applies(marker: str | None, source: Source) -> bool:
+    """#687: whether uv surely applies a requirement on a holding package under `marker` when it locks, as wheelgap
+    applies it (on every platform, as uv 0.13.1 does for a marker that only narrows the platform). Not when the
+    marker names an extra (uv drops a requirement under an extra nothing asks for) or an unreadable marker, nor when
+    it compares the Python version in a way that doesn't hold for every Python the lock's requires-python covers (uv
+    drops a requirement whose marker can't hold there): with the marker's other comparisons taken as holding, it must
+    hold for each such Python, at its first and a late patch release."""
+    if not marker:
+        return True
+    parsed = _parsed_marker(marker)
+    if parsed is None or _Variable is None or _Value is None:
+        return False
+    atoms: list[tuple] = []
+
+    def walk(items: list) -> None:
+        for item in items:
+            if isinstance(item, list):
+                walk(item)
+            elif isinstance(item, tuple):
+                atoms.append(item)
+
+    walk(parsed._markers)
+    names = {n.value for a in atoms for n in a if isinstance(n, _Variable)}
+    if not names or names & {"extra", "extras", "dependency_groups"}:
+        return False
+    if not names & _PYTHON_MARKERS:
+        return True
+    requires = source.requires_python
+    pythons = [
+        p
+        for p in ("2.7", *(f"3.{minor}" for minor in range(50)))
+        if requires is not None and pypi._supports_python({"requires_python": requires}, p)
+    ]
+    if not pythons:
+        return False
+
+    def holds(items: list, environment: dict[str, str]) -> bool | None:
+        groups: list[list[bool | None]] = [[]]
+        for item in items:
+            if item == "or":
+                groups.append([])
+            elif isinstance(item, list):
+                groups[-1].append(holds(item, environment))
+            elif isinstance(item, tuple):
+                groups[-1].append(atom(item, environment))
+        results = [False if False in g else None if None in g else True for g in groups]
+        return True if True in results else None if None in results else False
+
+    def atom(node: tuple, environment: dict[str, str]) -> bool | None:
+        if not {n.value for n in node if isinstance(n, _Variable)} & _PYTHON_MARKERS:
+            return True  # another comparison (the platform): taken as holding
+        parts = []
+        for n in node:
+            quoted = _quote(n.value) if isinstance(n, _Value) else str(n.value)
+            if quoted is None:
+                return None
+            parts.append(quoted)
+        try:
+            return Marker(" ".join(parts)).evaluate(environment)
+        except Exception:  # an operator or version packaging can't compare
+            return None
+
+    for python in pythons:
+        for patch in ("0", "99"):
+            if (
+                holds(parsed._markers, {"python_version": python, "python_full_version": f"{python}.{patch}"})
+                is not True
+            ):
+                return False
+    return True
 
 
 def _lists(package: dict, key: str) -> bool:
