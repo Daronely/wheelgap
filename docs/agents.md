@@ -37,8 +37,8 @@ When you add or upgrade a dependency, change the Python version, or change a Doc
 - When a `pip install` or `uv sync` fails building a package ("Failed building wheel for NAME", "Failed to build
   `NAME==VERSION`"), don't guess at compilers or system packages first. Save the output and run
   `uvx wheelgap@latest --from-log install.log -p PYTHON -t PLATFORM --json` with the Python and platform the
-  install ran on (`linux-x86_64`, `linux-aarch64`, `musl-x86_64` for Alpine, `macos-arm64`, `win-amd64`,
-  `win-arm64`): it names the packages that failed, why no wheel fit, and the release that has one. Prefer that
+  install ran on (`linux-x86_64`, `linux-aarch64`, `musl-x86_64` or `musl-aarch64` for Alpine, `macos-arm64`,
+  `macos-x86_64`, `win-amd64`, `win-arm64`): it names the packages that failed, why no wheel fit, and the release that has one. Prefer that
   release over installing build tools.
 ```
 
