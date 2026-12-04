@@ -866,9 +866,14 @@ Following the usual output, say how to fix each gap cell (a package on a target,
    lock covers (otherwise uv forks the lock by Python, which wheelgap doesn't follow) and the target's Python, keeps
    a wheel on every target the locked release has one on, and accepts the locked release of every other package it
    requires; and the release of the gap package uv then lands on (picked the same way, under that release's
-   requirement on it, the project's and every other locked package's) has the wheel for the target and keeps every
-   wheel the locked one has. VERSION is then that release, not the nearest one with the wheel: `pydantic` pins
-   `pydantic-core` exactly, so its newest release moves `pydantic-core` to that pin. The check that the gap package
+   requirement on it, the project's and every other locked package's, passing over a release whose own
+   requirements leave out the locked release of a package the command doesn't move, as uv does) is newer than the
+   locked one, has the wheel for the target and keeps every wheel the locked one has. A bound from a package locked
+   from an index may move with it, so the release is picked with and without such bounds, both must pass, and the
+   lower one is named. VERSION is then that release, not the nearest one with the wheel: `pydantic` pins
+   `pydantic-core` exactly, so its newest release moves `pydantic-core` to that pin; and since uv upgrades the gap
+   package once for every target, its other upgrade lines name that release too (where it has their wheel; else
+   the hold stays). The check that the gap package
    reached VERSION is still what proves it, since wheelgap doesn't resolve), the new pins for a requirements file, in the file whose line pins the package (a `-r` include's own file;
    for one that pins hashes, `pip-compile --upgrade-package NAME==VERSION` or `uv pip compile --upgrade-package
    NAME==VERSION` to regenerate it), `poetry update NAME` or
