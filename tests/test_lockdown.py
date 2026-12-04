@@ -365,3 +365,132 @@ def test_a_held_upgrade_names_the_packages_upgraded_with_it():
     held = fix.Cell(row, target, source, fix.UPGRADE, version="2.0", held=(("parentpkg", "childpkg==1.0"),))
     assert lockdown._fix_text([held], False) == "upgrade to 2.0 with parentpkg"
     assert lockdown._fix_text([fix.Cell(row, target, source, fix.UPGRADE, version="2.0")], False) == "upgrade to 2.0"
+
+
+@pytest.mark.parametrize(
+    "fmt,first,second,where",
+    [
+        ("env", "UV_NO_BUILD=1", "UV_NO_BINARY_PACKAGE=gitdep sdistonly", "in a CI job's environment"),
+        (
+            "dockerfile",
+            "ENV UV_NO_BUILD=1",
+            'ENV UV_NO_BINARY_PACKAGE="gitdep sdistonly"',
+            "in a Dockerfile",
+        ),
+    ],
+)
+def test_the_plan_as_uv_environment_variables(capsys, tmp_path, fmt, first, second, where):
+    lock = _uv_project(
+        tmp_path, _app("sdistonly", "gitdep"), _pkg("sdistonly", "1.0"), _pkg("gitdep", "0.1", source=GIT)
+    )
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", fmt)
+    assert code == 0
+    assert f"To stop every other package from building, set these environment variables {where}:" in out
+    assert f"  {first}\n  {second}\n" in out
+    assert "no-build = true" not in out and "no-binary-package =" not in out
+    assert "A package in UV_NO_BINARY_PACKAGE still builds" in out
+    # The rest of the plan is the same: the env form only swaps the settings block.
+    assert "sdistonly 1.0  builds on every target → allowed below" in out
+    # wheelgap can't see environment variables, so it doesn't promise the --fail-on missing gate.
+    assert "is the gate" not in out
+    assert "wheelgap reads build settings from the project's files, not the environment" in out
+
+
+def test_env_format_with_nothing_to_allow(capsys, tmp_path):
+    lock = _uv_project(tmp_path, _app("haswheel"), _pkg("haswheel", "2.0", wheels=["haswheel-2.0-py3-none-any.whl"]))
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", "env")
+    assert code == 0
+    assert _settings(out) == "UV_NO_BUILD=1"
+    assert "UV_NO_BINARY_PACKAGE" not in out
+
+
+def test_env_format_in_json(capsys, tmp_path):
+    lock = _uv_project(tmp_path, _app("sdistonly"), _pkg("sdistonly", "1.0"))
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", "dockerfile", "--json")
+    data = json.loads(out)
+    _assert_matches_output_schema(data)
+    assert code == 0
+    assert data["lockdown"]["format"] == "dockerfile"
+    assert data["lockdown"]["settings"] == 'ENV UV_NO_BUILD=1\nENV UV_NO_BINARY_PACKAGE="sdistonly"\n'
+
+
+@pytest.mark.parametrize("fmt", ["env", "dockerfile"])
+def test_env_format_refuses_requirements(capsys, fake_pypi, tmp_path, fmt):
+    reqs = tmp_path / "requirements.txt"
+    reqs.write_text("sdistonly==1.0\n", encoding="utf-8")
+    code, out, err = run(capsys, "lockdown", str(reqs), *LINUX_WIN, "--lockdown-format", fmt)
+    assert code == 2 and out == ""
+    assert fake_pypi == []  # refused before any lookup
+    assert f"--lockdown-format {fmt} writes uv's environment variables, so it takes a uv.lock, not" in err
+    assert "requirements.txt" in err
+
+
+def test_lockdown_format_needs_lockdown(capsys, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        run(capsys, _uv_project(tmp_path, _app()), "--lockdown-format", "env")
+    assert e.value.code == 2
+    assert "--lockdown-format needs --lockdown" in capsys.readouterr().err
+
+
+def test_env_format_with_a_parent_folders_settings_file(capsys, tmp_path):
+    (tmp_path / "uv.toml").write_text("# shared uv settings\n", encoding="utf-8")
+    project = tmp_path / "app"
+    project.mkdir()
+    lock = _uv_project(project, _app("sdistonly"), _pkg("sdistonly", "1.0"))
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", "env")
+    assert code == 0
+    assert "UV_NO_BINARY_PACKAGE=sdistonly\n" in out
+    # The settings-file warning is skipped, but the gate line still says the file is shared.
+    assert "! uv reads this project's settings from" not in out
+    assert "a parent folder's file, so they'd apply to every project under it too" in out
+    assert "a later `uvx` or `uv tool install` that needs a build fails too" in out
+
+
+def test_env_format_in_json_unquoted(capsys, tmp_path):
+    lock = _uv_project(
+        tmp_path, _app("sdistonly", "gitdep"), _pkg("sdistonly", "1.0"), _pkg("gitdep", "0.1", source=GIT)
+    )
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--lockdown-format", "env", "--json")
+    data = json.loads(out)
+    _assert_matches_output_schema(data)
+    assert code == 0
+    assert data["lockdown"]["format"] == "env"
+    assert data["lockdown"]["settings"] == "UV_NO_BUILD=1\nUV_NO_BINARY_PACKAGE=gitdep sdistonly\n"
+
+
+def test_lockdown_notes_never_name_fix(capsys, fake_pypi, gap_wheels, tmp_path):
+    """#930: lockdown turns --fix on itself, so its notes mustn't name a flag the user never passed, and "nothing on
+    the gap wheel list fits" isn't printed: the plan already gives each package's way out."""
+    lock = _uv_project(tmp_path, _app("sdistonly"), _pkg("sdistonly", "1.0"))
+    code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN)
+    assert code == 0
+    assert _settings(out) == 'no-build = true\nno-binary-package = ["sdistonly"]'
+    assert "--fix" not in err
+    assert "gap wheel list" not in err
+
+
+def test_a_split_package_without_a_gap_wheel_gets_no_list_note(capsys, fake_pypi, gap_wheels, monkeypatch, tmp_path):
+    _halfwheel(monkeypatch)  # 1.0: a Linux wheel only, so it builds on win-arm64 and splits
+    reqs = tmp_path / "requirements.txt"
+    reqs.write_text("halfwheel==1.0\n", encoding="utf-8")
+    code, out, err = run(capsys, "lockdown", str(reqs), "-p", "3.14t", "-t", "linux-x86_64,win-arm64")
+    assert code == 1
+    assert gap_wheels.calls == 1  # still looked up: a gap wheel would be its way out
+    assert "--fix" not in err
+    assert "no wheel on the gap wheel list" not in err
+
+
+def test_lockdown_json_keeps_the_gap_wheel_fix_of_an_allowed_package(
+    capsys, fake_pypi, gap_wheels, monkeypatch, tmp_path
+):
+    """Every gap is still looked up under lockdown: --json's fix for a package the settings allow to build keeps the
+    gap wheel that fills it, as it did before #930 quieted the notes."""
+    monkeypatch.setitem(FAKE_INDEX, "sdistonly", {"1.0": ["sdistonly-1.0.tar.gz"]})  # no newer release to upgrade to
+    gap_wheels.add("sdistonly", "1.0", "sdistonly-1.0-cp313-cp313-win_amd64.whl")
+    lock = _uv_project(tmp_path, _app("sdistonly"), _pkg("sdistonly", "1.0"))
+    code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN, "--json")
+    data = json.loads(out)
+    (row,) = [p for p in data["packages"] if p["name"] == "sdistonly"]
+    assert row["fix"]["win-amd64"]["kind"] == "gap_wheel"
+    assert data["fix_summary"]["gap_wheel"] == 1
+    assert "--fix" not in err
