@@ -188,11 +188,13 @@ def plan(
     return cells
 
 
-def _caps(spec: str) -> bool:
-    """Whether a specifier may shut a package in at its locked release: any upper bound (`<`, `<=`, `~=`, `==` with
-    or without a wildcard, `===`). Only `>`, `>=` and `!=` leave every newer release open. Unreadable counts as one."""
+def _pinned_spec(spec: str) -> bool:
+    """Whether a specifier on a holding package pins it (`==`, with or without a wildcard, or `===`): then `uv lock
+    --upgrade-package` can't move it past that, so the hold stays. Any other bound (`<`, `<=`, `~=`, `>`, `>=`, `!=`)
+    UvParents.upgrade applies when it picks the release uv would, as uv applies it, whatever its marker (uv 0.13.1
+    doesn't fork the lock for a bound alone). Unreadable counts as a pin."""
     try:
-        return any(s.operator not in (">", ">=", "!=") for s in SpecifierSet(spec))
+        return any(s.operator in ("==", "===") for s in SpecifierSet(spec))
     except InvalidSpecifier:
         return True
 
@@ -200,9 +202,9 @@ def _caps(spec: str) -> bool:
 def _movable(source: Source, blockers: tuple[tuple[str, str], ...], target: Target, parents: UvParents) -> bool:
     """A uv.lock (#687): whether every package holding a gap package back can be upgraded with it by name: each one
     is locked only from an index (not a path, a git repository or a URL, whose requirements upgrading doesn't change),
-    nothing bounds it from above (see _holder_specs and _caps), the lock's [manifest] has no dependency-metadata at all
-    (uv uses it instead of the requirements wheelgap reads), and uv resolves as it does by default (see
-    _default_resolution). Anything unsure is not movable. Whether a release of it lets the newer one in is
+    nothing pins it to a release (see _holder_specs and _pinned_spec), the lock's [manifest] has no
+    dependency-metadata at all (uv uses it instead of the requirements wheelgap reads), and uv resolves as it does by
+    default (see _default_resolution). Anything unsure is not movable. Whether a release of it lets the newer one in is
     _holders_let_in's to say."""
     if source.kind != "uv" or source.uv_packages is None or not _default_resolution(source):
         return False
@@ -220,7 +222,7 @@ def _movable(source: Source, blockers: tuple[tuple[str, str], ...], target: Targ
         if not locked or any(not isinstance(p.get("source"), dict) or "registry" not in p["source"] for p in locked):
             return False
         specs = _holder_specs(source, key, target, parents)
-        if specs is None or any(_caps(s) for s in specs):
+        if specs is None or any(_pinned_spec(s) for s in specs):
             return False
     return True
 
@@ -331,13 +333,11 @@ def _holders_let_in(
 ) -> bool:
     """A uv.lock (#687): whether, for each package holding the gap package `key` back, the release uv would pick when
     upgrading it by name (UvParents.upgrade: looked up on PyPI) requires a range of `key` that lets `version` in,
-    under every marker and extra, admits the target's Python, and keeps a wheel on every target the locked release
-    has one on. When the lookup can't run (no requests: offline, another index, a mirror; a failed fetch) or anything
-    is unsure, the hold stays."""
-    try:
-        wanted = Version(version)
-    except InvalidVersion:
-        return False
+    under every marker and extra, admits the target's Python, keeps a wheel on every target the locked release has
+    one on, and requires nothing that leaves out a locked release of another package (uv may then keep everything
+    where it is, if the project bounds that package; wheelgap doesn't resolve, so the hold stays either way). When
+    the lookup can't run (no requests: offline, another index, a mirror; a failed fetch) or anything is unsure, the
+    hold stays."""
     for name in dict.fromkeys(p for p, _ in holders):
         holder = canonicalize_name(name)
         specs = _holder_specs(source, holder, target, parents)
@@ -345,12 +345,13 @@ def _holders_let_in(
         if upgraded is None:
             return False
         for k, spec, _ in upgraded:
-            if k != key or not spec:
+            if not spec or k == holder:
                 continue
+            versions = [version] if k == key else [p.get("version") for p in source.uv_packages or [] if _key(p) == k]
             try:
-                if not SpecifierSet(spec).contains(wanted, prereleases=True):
+                if not all(SpecifierSet(spec).contains(Version(str(v)), prereleases=True) for v in versions):
                     return False
-            except InvalidSpecifier:
+            except (InvalidSpecifier, InvalidVersion):
                 return False
     return True
 
@@ -718,12 +719,12 @@ class UvParents:
     ) -> list[_Req] | None:
         """#687: the requirements of the release of the locked package `key` that `uv lock --upgrade-package` would
         pick, looked up on PyPI: the newest final release with a live file uploaded before uv's exclude-newer for it,
-        that every one of `specs` (_holder_specs) allows and whose Requires-Python admits the lowest Python the lock's
-        requires-python does (uv passes over one that doesn't). None, and the hold stays, when that release's
-        Requires-Python leaves out the target's Python, when it has no wheel for a target the locked release has one
+        that every one of `specs` (_holder_specs) allows. None, and the hold stays, when that release's Requires-Python
+        leaves out the lowest Python the lock's requires-python admits (uv forks the lock by Python then) or the
+        target's Python, when it has no wheel for a target the locked release has one
         for (it would trade one gap for another), or when it can't be told: nothing is fetched (offline), the package
         or the run's index isn't PyPI, the fetch fails, a specifier asks for a pre-release, an upload time can't be
-        read, or the release's files disagree on whether they admit the lock's lowest Python."""
+        read."""
         packages = source.uv_packages or []
         locked = [i for i, p in enumerate(packages) if _key(p) == key]
         floor = _lowest_python(source.requires_python)
@@ -766,10 +767,10 @@ class UvParents:
                 return None
             if not live or not all(s.contains(text, prereleases=True) for s in allowed):
                 continue  # uv doesn't see it, or a specifier leaves it out
-            admits = {pypi._supports_python(e, floor) for e in live}
-            if admits == {False}:
-                continue  # it leaves out an older Python the lock covers: uv passes over it
-            if admits != {True}:
+            # A release that leaves out an older Python the lock covers makes uv fork the lock by Python (the default
+            # fork strategy), with this release only on the newer side and another on the older: wheelgap doesn't
+            # follow a fork, and a pin on either side holds the gap package back on every side, so the hold stays.
+            if not all(pypi._supports_python(e, floor) for e in live):
                 return None
             picked = text, live
             break
