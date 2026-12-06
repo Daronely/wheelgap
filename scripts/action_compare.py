@@ -129,6 +129,10 @@ def name_cell(pkg: dict, target: str) -> str:
     return name
 
 
+def _holder(entry: object) -> bool:
+    return isinstance(entry, dict) and isinstance(entry.get("package"), str) and isinstance(entry.get("requires"), str)
+
+
 def fix_cell(fix: object) -> str:
     """One cell's way out, from `wheelgap diff --fix --json`'s `fix` (fix.to_json), in --fix's words."""
     if not isinstance(fix, dict):
@@ -154,6 +158,14 @@ def fix_cell(fix: object) -> str:
         reason = fix.get("reason")
         if reason == "not_looked_up":
             return "newer releases weren't looked up (the log says why)"
+        held = fix.get("held_by")
+        if reason == "held_back" and isinstance(held, list) and held and all(_holder(h) for h in held):
+            # As --fix's line says it: the release with the wheel, what rules it out, and what to move first.
+            newer = fix.get("newer")
+            text = "no fix yet: " + (f"{code(newer)} has the wheel, but " if isinstance(newer, str) else "")
+            text += ", ".join(f"{code(h['package'])} requires {code(h['requires'])}" for h in held)
+            text += f"; upgrade or relax {', '.join(dict.fromkeys(code(h['package']) for h in held))} first"
+            return text
         text = f"no fix yet: {esc(FIX_REASONS[reason]) if reason in FIX_REASONS else code(reason)}"
         if fix.get("abi3_only") is True:
             text += "; only abi3 wheels, which free-threaded Python can't use"

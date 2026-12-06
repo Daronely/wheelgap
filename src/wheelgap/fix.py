@@ -2413,6 +2413,9 @@ def to_json(cell: Cell) -> dict[str, object]:
         "abi3_only": cell.abi3_only,
         "build_packages": None if cell.build is None else build_json(cell.build),
     }
+    if cell.reason == HELD_BACK:  # what the text's no-fix line names: the newer release, and what rules it out
+        out["newer"] = cell.version
+        out["held_by"] = [{"package": p, "requires": req} for p, req in dict.fromkeys(cell.held)]
     if cell.reason in (LOSES, UV_MAY_FORK):  # what the text's no-fix line says too (#827)
         # Labelled as the row's results are: with the Python when the run checks more than one.
         multi_py = len({t.python for t in cell.row.results}) > 1

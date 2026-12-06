@@ -2995,6 +2995,7 @@ def test_diff_fix_uv_lock_held_back_by_locked_parent(capsys, fake_pypi, meta, ga
     (child,) = [e for e in data["new"] if e["name"] == "childpkg"]
     fixed = child["targets"]["win-arm64"]["fix"]
     assert (fixed["kind"], fixed["reason"]) == ("none", "held_back")
+    assert fixed["held_by"] == [{"package": "parentpkg", "requires": "childpkg==1.0"}] and fixed["newer"] == "2.0"
     assert not [c for c in data["fix_commands"] if "childpkg" in c["packages"] and c.get("command")]
 
 
@@ -3021,6 +3022,8 @@ def test_fix_uv_lock_held_back_by_locked_parent(capsys, fake_pypi, meta, gap_whe
         "reason": "held_back",
         "abi3_only": False,
         "build_packages": None,
+        "newer": "2.0",
+        "held_by": [{"package": "parentpkg", "requires": "childpkg==1.0"}],
     }
 
 

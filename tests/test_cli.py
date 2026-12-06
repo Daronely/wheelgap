@@ -3236,7 +3236,11 @@ def _assert_matches_output_schema(data):
                 "none": {"reason", "abi3_only", "build_packages"},
             }
             # A no-fix cell whose newer releases each drop a wheel says what the nearest one drops (#827).
-            by_reason = {"loses_wheel": {"drops", "blocked"}, "uv_may_fork": {"drops", "blocked", "try", "try_in"}}
+            by_reason = {
+                "loses_wheel": {"drops", "blocked"},
+                "uv_may_fork": {"drops", "blocked", "try", "try_in"},
+                "held_back": {"newer", "held_by"},
+            }
             for entry in pkg["fix"].values():
                 assert set(entry) == {"kind"} | keys[entry["kind"]] | by_reason.get(entry.get("reason"), set())
                 if entry["kind"] == "upgrade":  # how in pieces, the code ones alternating with the prose
