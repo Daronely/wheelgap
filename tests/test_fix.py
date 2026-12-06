@@ -2976,6 +2976,28 @@ def child_on_pypi(monkeypatch, meta):
                 meta.files.setdefault(f["filename"] + ".metadata", metadata(name="childpkg", version=v))
 
 
+def test_diff_fix_uv_lock_held_back_by_locked_parent(capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch):
+    # `wheelgap diff --fix` reads a locked parent's hold the way `wheelgap uv.lock --fix` does: pydantic 2.10.0 pins
+    # pydantic-core==2.27.0, so `uv lock --upgrade-package pydantic-core` moves nothing, and neither the fix nor the
+    # Action's agent prompt (fix_commands) may say to run it.
+    from wheelgap.diff import main as diff_main
+
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", CHILD_RELEASES)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    (tmp_path / "old").mkdir()
+    old, new = tmp_path / "old" / "uv.lock", tmp_path / "uv.lock"
+    old.write_text(
+        held_lock(app_deps="[]", app_requires="[]").split('\n[[package]]\nname = "parentpkg"')[0], encoding="utf-8"
+    )
+    new.write_text(held_lock(), encoding="utf-8")
+    assert diff_main([str(old), str(new), "-p", "3.13", "-t", "win-arm64", "--fix", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    (child,) = [e for e in data["new"] if e["name"] == "childpkg"]
+    fixed = child["targets"]["win-arm64"]["fix"]
+    assert (fixed["kind"], fixed["reason"]) == ("none", "held_back")
+    assert not [c for c in data["fix_commands"] if "childpkg" in c["packages"] and c.get("command")]
+
+
 def test_fix_uv_lock_held_back_by_locked_parent(capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch):
     # A locked parent's exact pin on a transitive dependency rules out upgrading that child (#840): read from the
     # METADATA of the parent's own wheel on files.pythonhosted.org, never from PyPI's JSON.

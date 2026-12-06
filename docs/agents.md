@@ -95,8 +95,12 @@ Package names and versions are looked up on PyPI; known alternate indexes and of
 For a package with a gap it adds advisory context such as:
 
 ```text
-pydantic-core 2.41.5: no wheel for Python 3.15 on linux-aarch64; 2.48.0 has one
+pydantic_core 2.27.0: no wheel for Python 3.14 on linux-x86_64; 2.35.0 has one
 ```
+
+A dependency of the package being installed gets the name of what brings it in, and no release of its own, since
+that package may pin it (pydantic pins pydantic-core exactly): `pydantic_core (needed by pydantic) 2.27.0: no wheel
+for Python 3.14 on linux-x86_64` for `uv add pydantic==2.10.0`. Names are spelt as PyPI spells them.
 
 Clean checks are silent. Target discovery and the dependency check share a 20-second limit. On timeout the
 hook reports only that it did not finish, never that the dependencies are compatible. The install still

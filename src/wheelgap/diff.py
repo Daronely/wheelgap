@@ -968,8 +968,11 @@ def add_fixes(report: Report, rows: list[Row], sources: list[Source], targets: l
     fills = gap_wheel_fills(listed, targets, new_side, None, "--index-url", False)
     upgrades, not_looked_up = release_lookups(listed, targets, new_side, None, False, flag="--fix")
     source_of = {id(p): s for s in sources for original in s.packages for p in original.variants}
+    # A uv.lock's packages' requirements on a gap package (#840), as `wheelgap NEW --fix` reads them: without this, a
+    # parent's exact pin (pydantic on pydantic-core) went unseen and the upgrade line named a lock that moves nothing.
+    parents = fix.UvParents(private=origin.private_names(new_side))
     cells = []
-    for cell in fix.plan(listed, targets, source_of, upgrades, fills, not_looked_up):
+    for cell in fix.plan(listed, targets, source_of, upgrades, fills, not_looked_up, parents):
         side = entries[canonicalize_name(cell.row.package.name)]["targets"].get(cell.target.label(multi_py))
         # Only the cells the report lists, from the entry whose status it shows (a uv.lock fork has several).
         if side is None or "fix" in side:

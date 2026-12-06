@@ -270,6 +270,7 @@ def warnings(report: dict) -> list[str]:
             unknown = True
             continue
         groups: dict[str | None, list[str]] = {}
+        parent: str | None = None
         for label, status in table(package["results"]).items():
             if status == "unknown":
                 unknown = True
@@ -281,7 +282,20 @@ def warnings(report: dict) -> list[str]:
             suggestion = table(package.get("suggest", {})).get(label)
             if not isinstance(suggestion, str) or not VERSION.fullmatch(suggestion):
                 suggestion = None
+            # `direct` names, per target, the installed packages that bring a dependency in. The package that requires
+            # it may pin it (pydantic pins pydantic-core exactly), so a newer release of it alone can't be promised:
+            # name what brings it in instead.
+            brought_by = (package.get("direct") or {}).get(label) if isinstance(package.get("direct"), dict) else None
+            if isinstance(brought_by, list) and brought_by:
+                suggestion = None
+                names = [n for n in brought_by if isinstance(n, str) and NAME.fullmatch(n) and n != name]
+                if names:
+                    parent = ", ".join(names)
             groups.setdefault(suggestion, []).append(targets[label])
+        if groups and parent:
+            name_shown = f"{name} (needed by {parent})"
+        else:
+            name_shown = name
         if groups:
             parts = []
             for suggestion, affected in groups.items():
@@ -289,7 +303,7 @@ def warnings(report: dict) -> list[str]:
                 if suggestion:
                     part += f"; {suggestion} has one"
                 parts.append(part)
-            lines.setdefault(name, []).append(f"{version}: " + "; ".join(parts))
+            lines.setdefault(name_shown, []).append(f"{version}: " + "; ".join(parts))
     result = [f"{name} {'; '.join(parts)}" for name, parts in lines.items()]
     if unknown:
         result.append(INCOMPLETE)

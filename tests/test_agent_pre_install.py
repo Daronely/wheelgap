@@ -280,3 +280,25 @@ def test_warning_reads_actual_cli_json(fake_pypi, capsys, monkeypatch):
     cli_main(["ranged==1.9", "-p", "3.13", "-t", "linux-x86_64", "--deps", "--explain", "--suggest", "--json"])
     report = json.loads(capsys.readouterr().out)
     assert hook.warnings(report) == ["ranged 1.9: no wheel for Python 3.13 on linux-x86_64; 2.0 has one"], report
+
+
+def test_a_dependency_names_what_brings_it_in_and_no_release():
+    # `uv add pydantic==2.10.0`: pydantic pins pydantic-core==2.27.0, so pydantic-core's newer release with a wheel
+    # can't be promised on its own; say which package needs it instead.
+    data = {
+        "targets": [{"label": "linux-x86_64", "python": "3.14t", "platform": "linux-x86_64"}],
+        "packages": [
+            {"name": "pydantic", "version": "2.10.0", "direct": {}, "results": {"linux-x86_64": "wheel"}},
+            {
+                "name": "pydantic_core",
+                "version": "2.27.0",
+                "direct": {"linux-x86_64": ["pydantic"]},
+                "via": {"linux-x86_64": ["pydantic", "pydantic_core"]},
+                "results": {"linux-x86_64": "source"},
+                "suggest": {"linux-x86_64": "2.35.0"},
+            },
+        ],
+    }
+    assert hook.warnings(data) == [
+        "pydantic_core (needed by pydantic) 2.27.0: no wheel for Python 3.14t on linux-x86_64"
+    ]
