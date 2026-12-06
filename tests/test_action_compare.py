@@ -1319,3 +1319,16 @@ def test_agent_prompt_keeps_a_requirement_with_spaces():
     fix["how"] = "".join(piece["text"] for piece in fix["how_parts"])
     text = ac.report(prompt_report(entry), "", "uv.lock", "main", comment=True, gate_args=ARGS)
     assert f"armlib on linux-x86_64: {fix['how']}" in agent_prompt(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("/home/runner/my repo/sub/pyproject.toml", "sub/pyproject.toml"),  # a checkout path with a space
+        ("/home/runner/my repo", "."),
+        ("/home/runner/other/uv.lock", None),  # outside the checkout
+        ("/home/runner/my repo/../x", "../x"),  # the caller refuses `..`
+    ],
+)
+def test_portable_makes_a_path_relative_to_a_checkout_with_a_space(text, expected):
+    assert ac.portable(text, "/home/runner/my repo") == expected

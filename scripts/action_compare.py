@@ -47,7 +47,7 @@ import os
 import re
 import sys
 import unicodedata
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote
 
 # As wheelgap's own text output shows each status (check.CELL; a test keeps the two in step).
@@ -309,9 +309,11 @@ def portable(text: str, workspace: str) -> str | None:
             except ValueError:
                 return None
         return path.as_posix()
-    if text.startswith("/") and PROMPT_WORD.fullmatch(text):
+    if text.startswith("/"):
+        # Made relative first: the checkout's own path may have a space (a self-hosted runner's folder), and the
+        # caller checks what's left of the path.
         try:
-            return Path(text).relative_to(workspace).as_posix()
+            return PurePosixPath(text).relative_to(workspace).as_posix()
         except ValueError:
             return None
     return text
