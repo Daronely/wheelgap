@@ -1661,15 +1661,25 @@ HALF_WIN = "halfhashed-1.0-cp313-cp313-win_amd64.whl"
         ("halfhashed", {"9" * 64}, [HALF_LINUX, HALF_WIN, "halfhashed-1.0.tar.gz"], None),
     ],
 )
-def test_requirement_hashes_pick_files_as_pip_does(fake_pypi, name, hashes, files, error):
-    pkg = pypi.fill(Package(name, "1.0", origin="requirements.txt", hashes=frozenset(hashes)))
+@pytest.mark.parametrize("simple", [False, True])
+def test_requirement_hashes_pick_files_as_pip_does(fake_pypi, fake_simple, name, hashes, files, error, simple):
+    pkg = _fill_pinned(Package(name, "1.0", origin="requirements.txt", hashes=frozenset(hashes)), simple)
     assert pkg.files == files and pkg.error == error
 
 
-def test_requirement_hashes_name_the_wheels_they_leave_out(fake_pypi):
-    pkg = pypi.fill(Package("hashpkg", "1.0", origin="base.txt", hashes=frozenset({"3" * 64})))
+def _fill_pinned(pkg: Package, simple: bool) -> Package:
+    """PyPI's JSON API, or a simple index (#953), which must give the same answer."""
+    if simple:
+        pypi.fill_all([pkg], simple_index="https://private.example/simple")
+        return pkg
+    return pypi.fill(pkg)
+
+
+@pytest.mark.parametrize("simple", [False, True])
+def test_requirement_hashes_name_the_wheels_they_leave_out(fake_pypi, fake_simple, simple):
+    pkg = _fill_pinned(Package("hashpkg", "1.0", origin="base.txt", hashes=frozenset({"3" * 64})), simple)
     assert pkg.hash_rejected == dict.fromkeys([HASHPKG_LINUX, HASHPKG_WIN], "its hash isn't listed in base.txt")
-    half = pypi.fill(Package("halfhashed", "1.0", origin="base.txt", hashes=frozenset({"6" * 64})))
+    half = _fill_pinned(Package("halfhashed", "1.0", origin="base.txt", hashes=frozenset({"6" * 64})), simple)
     assert half.hash_rejected == {HALF_WIN: "its hash isn't listed in base.txt"}
 
 
@@ -1897,3 +1907,20 @@ def test_shared_range_row_uses_fallback_for_each_python(fake_pypi, fake_simple, 
     main(["pyfallback>=1", "-p", "3.12,3.13", "-t", "linux-x86_64", "--json", *index])
     (row,) = json.loads(capsys.readouterr().out)["packages"]
     assert row["results"] == {"3.12 linux-x86_64": "missing", "3.13 linux-x86_64": "unknown"}
+
+
+@pytest.mark.parametrize("simple", [False, True])
+def test_pinned_requirement_hash_filters_files_as_pip_does(fake_pypi, fake_simple, simple):
+    # A pinned requirement with --hash must leave out the files pip would refuse, on either index. The JSON path
+    # does; a simple index must match it (#953). With only the sdist's hash, both wheels are wheelgap's "missing".
+    pkg = Package("hashpkg", "1.0", origin="requirements.txt", hashes=frozenset({"3" * 64}))
+    if simple:
+        pypi.fill_all([pkg], simple_index="https://private.example/simple")
+    else:
+        pypi.fill(pkg)
+    assert pkg.files == ["hashpkg-1.0.tar.gz"]
+    assert pkg.hash_rejected == dict.fromkeys([HASHPKG_LINUX, HASHPKG_WIN], "its hash isn't listed in requirements.txt")
+    targets = [Target(3, 13, False, "linux-x86_64"), Target(3, 13, False, "win-amd64")]
+    (row,) = check([Source("requirements", [pkg])], targets)
+    assert row.results[targets[0]] is Status.SOURCE  # only the sdist is left: it builds
+    assert row.results[targets[1]] is Status.SOURCE
