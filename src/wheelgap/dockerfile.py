@@ -3709,7 +3709,7 @@ class _RunReader:
                             "install",
                             _Install(
                                 True,
-                                [],
+                                pytorch_files,
                                 [],
                                 False,
                                 pytorch_names,
@@ -4617,8 +4617,8 @@ def _install_index_option(words: list[str], uv: bool) -> str | None:
 def _pytorch_requirements(
     args: str, *, uv_system: bool = False
 ) -> tuple[bool, list[str], list[str], tuple[str, ...], bool] | None:
-    """The narrow exception is one literal, shell-form RUN pip install (NAME... or -r FILE) or uv pip install
-    NAME... with a single PyTorch index option."""
+    """The narrow exception is one literal, shell-form RUN pip install or uv pip install (NAME... or -r FILE) with
+    a single PyTorch index option."""
     words = re.split(r"[ \t]+", args.strip(" \t"))
     is_uv = False
     i = 2
@@ -4652,7 +4652,9 @@ def _pytorch_requirements(
             has_index = True
         else:
             other.append(word)
-            if not is_uv and word in ("-r", "--requirement") and i < len(words):
+            if word in (("-r", "--requirement", "--requirements") if is_uv else ("-r", "--requirement")) and i < len(
+                words
+            ):
                 # Keep the original value adjacent so a later flag can't be removed from an invalid -r pair.
                 other.append(words[i])
                 i += 1
@@ -4660,18 +4662,24 @@ def _pytorch_requirements(
         return None
     uv_flags: tuple[str, ...] = ()
     no_deps = False
+    files: list[str] = []
     if is_uv:
         read, other = _read_uv_flags(other, "install")
         if _uv_flags_problem(read) is not None:
             return None
         uv_flags = tuple(flag.names[0] for flag, _, _ in read)
         # -U and --reinstall would also replace what earlier, checked lines installed, from PyTorch's index.
-        if any(name in ("-r", "-c", "--upgrade", "--reinstall", "--reinstall-package") for name in uv_flags):
+        if any(name in ("-c", "--upgrade", "--reinstall", "--reinstall-package") for name in uv_flags):
             return None
+        for flag, _, value in read:
+            if flag.names[0] == "-r":
+                # uv reads a FILE by its name (_pip_install_files): only a plain *.txt or *.in is requirements.
+                if value is None or not _LITERAL_FILE.fullmatch(value) or not value.endswith(_UV_REQUIREMENTS_SUFFIXES):
+                    return None
+                files.append(value)
         if not (uv_system or "--system" in uv_flags):
             return None
         no_deps = "--no-deps" in uv_flags
-    files: list[str] = []
     j = 0
     while j < len(other):
         word = other[j]
