@@ -3112,7 +3112,7 @@ class InputsReport:
     # For names this run can't check: the original foreign-index line, by canonical name in each input.
     pytorch_named: dict[int, dict[str, int]] = field(default_factory=dict)
     pytorch_files: dict[Path, dict[str, int]] = field(default_factory=dict)
-    # Each PyTorch line's index URL (line -> url, e.g. .../whl/cpu), for #958's name listing.
+    # Each --extra-index-url PyTorch line's index URL (line -> url, e.g. .../whl/cpu), for #958's name listing.
     pytorch_urls: dict[int, str] = field(default_factory=dict)
     # pyproject.toml files read as a local project's metadata, not as -r files: the extras the project provides that
     # its installs ask for (canonical names, all its install lines together), and how the first install names it.
@@ -3172,7 +3172,8 @@ class _Install:
     mirror: str | None = None  # the PyPI mirror (PYPI_MIRRORS) its own -i/--index-url names, read as PyPI
     index_option: str | None = None  # the option that names the line's own index (`-i`, `--index-url`...), if any
     file_indexes: list[str] = field(default_factory=list)  # the index URLs of its -r files' option lines, as written
-    # The index URL of the PyTorch line (https://download.pytorch.org/whl/cpu, ...), for #958's name listing.
+    # A PyTorch line's --extra-index-url (https://download.pytorch.org/whl/cpu, ...), for #958's name listing. None
+    # for --index-url, where pip and uv look nowhere else, so a name that index doesn't serve fails to install.
     pytorch_url: str | None = None
 
 
@@ -3734,6 +3735,9 @@ class _RunReader:
             stdin = command.before == "|" or any(op in ("<", "<<<", "<>", "<&") for op, _ in command.redirects)
             if pytorch is not None:
                 is_uv, pytorch_files, pytorch_names, uv_flags, no_deps, pytorch_option, pytorch_url = pytorch
+                # #958: only an extra index leaves PyPI in play, for the names the PyTorch index doesn't serve; with
+                # --index-url pip and uv look nowhere else, so no name on the line is narrowed.
+                extra_url = pytorch_url if pytorch_option == "--extra-index-url" else None
                 if is_uv:
                     if self.path is not None:
                         self._python("python", "python", cwd, "uv pip install", stop)
@@ -3752,7 +3756,7 @@ class _RunReader:
                                 pytorch=True,
                                 uv_flags=uv_flags,
                                 index_option=pytorch_option,
-                                pytorch_url=pytorch_url,
+                                pytorch_url=extra_url,
                             ),
                         ),
                         None,
@@ -3771,7 +3775,7 @@ class _RunReader:
                                 None,
                                 None,
                                 pytorch=True,
-                                pytorch_url=pytorch_url,
+                                pytorch_url=extra_url,
                             ),
                         ),
                         self._environment("pip", cwd),
