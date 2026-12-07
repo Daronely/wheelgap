@@ -7381,7 +7381,8 @@ def test_cli_dockerfile_inputs_pytorch_index_narrows_unknowns_to_the_names_it_se
     assert f"{path}:3" in err  # the line is still named for the unknowns
     assert "wasn't read" not in err
     assert calls == [index]  # one request for the whole line
-    assert fake_pypi == ["https://pypi.org/pypi/nowheels/0.9/json", "https://pypi.org/pypi/purewheel/3.1/json"]
+    # Looked up in parallel, so in any order.
+    assert sorted(fake_pypi) == ["https://pypi.org/pypi/nowheels/0.9/json", "https://pypi.org/pypi/purewheel/3.1/json"]
 
 
 @pytest.mark.parametrize("installer", ["pip install", "uv pip install --system"])
