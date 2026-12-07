@@ -7141,7 +7141,7 @@ def test_cli_dockerfile_inputs_uv_r_pytorch_index_has_unknown_rows_without_looku
     out, err = capsys.readouterr()
     report = json.loads(out)
     rows = report["packages"]
-    assert sorted(row["name"] for row in rows) == ["purewheel", "torch", "torch", "torchvision"]
+    assert sorted(row["name"] for row in rows) == ["Torch", "purewheel", "torch", "torchvision"]
     for row in rows:
         if row["name"] == "purewheel":
             assert set(row["results"].values()) == {"wheel"}
@@ -7190,7 +7190,6 @@ def test_cli_dockerfile_inputs_uv_r_pytorch_index_reads_names_beside_the_file(tm
         "RUN uv pip install --system -r requirements-torch.txt -c requirements-torch.txt "
         "--index-url https://download.pytorch.org/whl/cpu\n",
         "RUN uv pip install --system -r requirements-torch.txt --index-url https://user:secret@download.pytorch.org/x\n",
-        "RUN uv pip install --system -r missing.txt --index-url https://download.pytorch.org/whl/cpu\n",
     ],
 )
 def test_cli_dockerfile_inputs_uv_r_pytorch_index_refuses_bad_forms(tmp_path, capsys, fake_pypi, install_line):
@@ -7202,6 +7201,22 @@ def test_cli_dockerfile_inputs_uv_r_pytorch_index_refuses_bad_forms(tmp_path, ca
     assert f"{path}:4" in err
     assert "://" not in out + err
     assert "secret" not in out + err
+    assert fake_pypi == []
+
+
+def test_cli_dockerfile_inputs_uv_r_pytorch_index_refuses_a_missing_file(tmp_path, capsys, fake_pypi):
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nWORKDIR /app\nCOPY requirements-torch.txt .\n"
+        "RUN uv pip install --system -r missing.txt --index-url https://download.pytorch.org/whl/cpu\n",
+        files=("requirements-torch.txt",),
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 2
+    out, err = capsys.readouterr()
+    assert json.loads(out)["error"]["type"] == "DockerfileError"
+    assert f"{path}:4: " in err
+    assert "/app/missing.txt isn't" in err
+    assert "://" not in out + err
     assert fake_pypi == []
 
 
