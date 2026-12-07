@@ -3487,30 +3487,6 @@ def test_cli_dockerfile_inputs_local_project_matches_direct_check(tmp_path, caps
     assert f"RUN pip install {shown} reads {project}" in capture.err
 
 
-@pytest.mark.parametrize(
-    ("args", "packages", "unknown"),
-    [
-        ("'.[nope]'", {"nowheels", "purewheel"}, "nope"),
-        ("'.[dev,nope,Other_X]'", {"nowheels", "purewheel", "fastlib"}, "nope, other-x"),
-        ("-e '.[Nope]'", {"nowheels", "purewheel"}, "nope"),
-    ],
-)
-def test_cli_dockerfile_inputs_local_project_unknown_extra_is_left_out_as_pip_does(
-    tmp_path, capsys, fake_pypi, args, packages, unknown
-):
-    # pip warns "local-app 0 does not provide the extra 'nope'" and installs the project without it.
-    dockerfile = _context(tmp_path, _LOCAL_INSTALL + f"RUN pip install {args}\n", [])
-    (tmp_path / "pyproject.toml").write_text(_LOCAL_PROJECT, encoding="utf-8")
-    assert main(["--dockerfile", str(dockerfile), "--dockerfile-inputs", "-t", "linux-x86_64", "--json"]) == 1
-    result = json.loads(capsys.readouterr().out)
-    assert {package["name"] for package in result["packages"]} == packages
-    [note] = result["dockerfile_notes"]
-    assert note["kind"] == "local-project"
-    assert note["message"].endswith(
-        f"pyproject.toml has no extra {unknown}, and pip only warns about that and installs the project without it"
-    )
-
-
 def test_cli_dockerfile_inputs_local_project_installed_twice_gets_both_lines_extras(tmp_path, capsys, fake_pypi):
     dockerfile = _context(tmp_path, _LOCAL_INSTALL + "RUN pip install .\nRUN pip install -e '.[dev]'\n", [])
     (tmp_path / "pyproject.toml").write_text(_LOCAL_PROJECT, encoding="utf-8")
@@ -3600,6 +3576,19 @@ def test_dockerfile_inputs_local_project_refuses_deps(tmp_path):
         dockerfile_requirements(dockerfile, dependencies=True)
 
 
+_NO_EXTRA = r":4: .*pyproject\.toml has no extra {} in \[project\] optional-dependencies, and the build backend may"
+_PDM_PROJECT = """\
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
+
+[project]
+name = "pdm-app"
+version = "1"
+dependencies = ["purewheel>=3"]
+
+"""
+_HATCH_PROJECT = _PDM_PROJECT.replace('"pdm-backend"', '"hatchling"').replace("pdm.backend", "hatchling.build")
 _CORE = '[project]\nname = "core"\nversion = "1"\ndependencies = ["purewheel>=3"]\n'
 _API = '[project]\nname = "api"\nversion = "1"\ndependencies = ["core>=1", "six"]\n'
 
@@ -3617,20 +3606,70 @@ _API = '[project]\nname = "api"\nversion = "1"\ndependencies = ["core>=1", "six"
             },
             r":4: pip install \.\[dev\]: pyproject\.toml lists optional-dependencies in \[project\] dynamic",
         ),
+        # An extra [project] doesn't name: pip only warns if the built project lacks it, but a build hook (a
+        # pdm_build.py) can add it, and then pip installs it.
+        ("COPY . .\nRUN pip install '.[nope]'\n", {"pyproject.toml": _LOCAL_PROJECT}, _NO_EXTRA.format("nope")),
         (
-            "COPY . .\nRUN pip install '.[nope]'\n",
-            {"pyproject.toml": _LOCAL_PROJECT + "\n[tool.poetry.extras]\nnope = []\n"},
-            r":4: .*has no extra nope in \[project\] optional-dependencies, and \[tool\.poetry\] may give",
-        ),
-        (
-            "COPY . .\nRUN pip install -e '.[nope]'\n",
-            {"pyproject.toml": _LOCAL_PROJECT, "setup.py": "from setuptools import setup\nsetup()\n"},
-            r":4: pip install -e \.\[nope\]: .*has no extra nope .* and setup\.py may give the project one",
+            "COPY . .\nRUN pip install -e '.[dev,Other_X]'\n",
+            {"pyproject.toml": _LOCAL_PROJECT},
+            _NO_EXTRA.format("other-x"),
         ),
         (
             "COPY . .\nRUN pip install './sub[nope]'\n",
-            {"sub/pyproject.toml": _LOCAL_PROJECT, "sub/setup.cfg": "[options]\n"},
-            r":4: .*sub/pyproject\.toml has no extra nope .* and setup\.cfg may give",
+            {"sub/pyproject.toml": _PDM_PROJECT},
+            r":4: pip install \./sub\[nope\]: sub/pyproject\.toml has no extra nope",
+        ),
+        # Build hooks that may change the dependencies outside [project] dynamic, for any form of the install.
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _PDM_PROJECT, "pdm_build.py": "def pdm_build_initialize(context): ...\n"},
+            r":4: pip install \.: pdm-backend runs a pdm_build\.py .* the COPY on line 3 puts pdm_build\.py in /app",
+        ),
+        (
+            "COPY pyproject.toml ./\nRUN touch pdm_build.py\nRUN pip install .\n",
+            {"pyproject.toml": _PDM_PROJECT},
+            r":5: pip install \.: pdm-backend runs a pdm_build\.py .* line 4 may put pdm_build\.py in /app",
+        ),
+        (
+            "COPY . .\nRUN pip install ./sub\n",
+            {"sub/pyproject.toml": _PDM_PROJECT, "sub/pdm_build.py": ""},
+            r":4: .*puts pdm_build\.py in /app/sub",
+        ),
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _PDM_PROJECT + '[tool.pdm.build]\ncustom-hook = "hooks.py"\n'},
+            r":4: pip install \.: pdm-backend runs the \[tool\.pdm\.build\] custom-hook",
+        ),
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _PDM_PROJECT.replace('"pdm-backend"', '"pdm-backend", "pdm-build-locked"')},
+            r":4: .*requires pdm-build-locked beside pdm-backend, which runs the build hooks other packages",
+        ),
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _HATCH_PROJECT + "[tool.hatch.build.hooks.custom]\n"},
+            r":4: pip install \.: hatchling runs the build hooks in \[tool\.hatch\.build\]",
+        ),
+        (
+            "COPY . .\nRUN pip install -e .\n",
+            {"pyproject.toml": _HATCH_PROJECT + "[tool.hatch.build.targets.wheel.hooks.vcs]\n"},
+            r":4: pip install -e \.: hatchling runs the build hooks",
+        ),
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _HATCH_PROJECT, "hatch.toml": "[build.hooks.custom]\n"},
+            r":4: pip install \.: hatchling reads a hatch\.toml .* the COPY on line 3 puts hatch\.toml in /app",
+        ),
+        # An editable install whose backend adds editables to its dependencies.
+        (
+            "COPY . .\nRUN pip install -e .\n",
+            {"pyproject.toml": _PDM_PROJECT + '[tool.pdm.build]\neditable-backend = "editables"\n'},
+            r":4: pip install -e \.: pdm-backend's editable-backend = \"editables\" adds editables",
+        ),
+        (
+            "COPY . .\nRUN pip install --editable=.\n",
+            {"pyproject.toml": _HATCH_PROJECT + "[tool.hatch.build.targets.wheel]\ndev-mode-exact = true\n"},
+            r":4: pip install --editable=\.: hatchling's dev-mode-exact adds editables",
         ),
         (
             "COPY . .\nRUN pip install '.[dev]'\n",
@@ -3672,7 +3711,7 @@ _API = '[project]\nname = "api"\nversion = "1"\ndependencies = ["core>=1", "six"
         (
             "COPY . .\nRUN pip install ./core && pip install ./api\n",
             {"core/pyproject.toml": _CORE, "api/pyproject.toml": _API},
-            r":4: pyproject\.toml requires core, the local project `pip install \./core` installed on line 4",
+            r":4: api/pyproject\.toml requires core, the local project `pip install \./core` installed on line 4",
         ),
         (
             "COPY . .\nRUN pip install -e ./core\nRUN pip install -r requirements.txt\n",
@@ -3688,6 +3727,23 @@ def test_dockerfile_inputs_local_project_refuses(tmp_path, body, files, error):
         (tmp_path / name).write_text(contents, encoding="utf-8")
     with pytest.raises(DockerfileError, match=error):
         dockerfile_requirements(dockerfile)
+
+
+@pytest.mark.parametrize(
+    ("run", "pyproject"),
+    [
+        # No pdm_build.py anywhere the image may hold one, no hooks: the backend builds what [project] says.
+        ("pip install .", _PDM_PROJECT),
+        ("pip install -e .", _HATCH_PROJECT),
+        # The editables settings only change an editable install.
+        ("pip install .", _PDM_PROJECT + '[tool.pdm.build]\neditable-backend = "editables"\n'),
+        ("pip install .", _HATCH_PROJECT + "[tool.hatch.build]\ndev-mode-exact = true\n"),
+    ],
+)
+def test_dockerfile_inputs_local_project_reads_backends_without_hooks(tmp_path, run, pyproject):
+    dockerfile = _context(tmp_path, f"FROM python:3.13-slim\nWORKDIR /app\nCOPY . .\nRUN {run}\n", [])
+    (tmp_path / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    assert dockerfile_requirements(dockerfile) == [(4, tmp_path / "pyproject.toml")]
 
 
 def test_dockerfile_inputs_local_project_reads_subfolders_from_their_copies(tmp_path):
@@ -8525,6 +8581,13 @@ def test_cli_dockerfile_inputs_warnings_cant_be_missed(tmp_path, capsys, fake_py
         ("WORKDIR /app\nCOPY . .\n", [".v"], "pip install .[dev]", ":4: \\.\\[dev\\] is a glob .* puts \\.v in /app"),
         ("WORKDIR /app\n", [], "mkdir .d && pip install -e .[dev]", "line 3 may put \\.d in /app"),
         ("WORKDIR /usr/src/app\n", [], "pip install .[dev]", "/usr/src/app is a folder of the image"),
+        # Shells differ on whether .[a.b] matches `..`.
+        (
+            "WORKDIR /app\nCOPY . .\n",
+            [],
+            "pip install .[a.b]",
+            ":4: \\.\\[a\\.b\\] is a glob .* some shells match it against \\.\\.",
+        ),
         ("FROM ubuntu:24.04\n", [], "pip install ./x[dev]", "the folder it runs in isn.t known"),
         # With no name it matches, the word is the project path it spells, read from the build context.
         ("WORKDIR /app\n", [], "pip install ./x[dev]", ":3: /app/x/pyproject.toml isn't copied"),

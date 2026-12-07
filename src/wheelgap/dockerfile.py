@@ -4748,7 +4748,7 @@ _PROJECT_FORMS = (
     "--no-cache-dir at most), not with uv pip, other options or other requirements"
 )
 # A local project as `pip install` names it: a folder, with [extras] after it. pip strips a trailing `[...]` off a path
-# and reads it as extras, lowercased (_strip_extras and convert_extras in pip 26.2's req/constructors.py); the path
+# and reads it as extras, lowercased (strip_extras and _convert_extras in pip 26.3's utils/urls.py); the path
 # and the extras here hold no other bracket, so both splits agree. A path is a word with a `/` or a leading dot
 # (_looks_like_path there); the characters are kept to plain ones, since pip reads `;` as markers and `@` as a URL.
 _PIP_PROJECT = re.compile(r"(?P<path>[A-Za-z0-9._/-]+?)(?P<extras>\[[^\[\]]+\])?", re.ASCII)
@@ -5209,6 +5209,41 @@ def _dockerfile_requirements(
         reader.check_untouched(number, host, target, install.seen)
         return host
 
+    def folder_may_hold(folder: str | None, pattern: str, install: _Install) -> tuple[str, str | None] | None:
+        """Why `folder` may hold a name `pattern` matches (fnmatch) when the install runs, or None when it can't:
+        (the reason, and the name when a COPY, a WORKDIR or the image is known to put one there)."""
+        if folder is None:
+            return "the folder it runs in isn't known", None
+        if not image_read:
+            return f"the image may have files in {folder}", None
+        if (folder != "/" or not official) and (folder == "/" or folder.split("/")[1] in _IMAGE_FOLDERS):
+            return f"{folder} is a folder of the image, which may hold files", None
+        if copy := next((c for c in copies if c.foreign is not None and _within(c.dest, {folder})), None):
+            return f"the COPY --from={copy.foreign} on line {copy.line} may put files in {folder}", None
+        for line, word, cwd in [*reader.mentions[: install.seen], *reader.created[: install.created]]:
+            if word.startswith("/") or cwd is not None:
+                path = posixpath.normpath(posixpath.join(cwd or "/", word))
+                if path == folder or folder.startswith(path.rstrip("/") + "/"):
+                    return f"line {line} may put files in {folder}", None
+                if posixpath.dirname(path) == folder and (
+                    fnmatch.fnmatchcase(posixpath.basename(path), pattern) or re.search(r"[*?\[]", path)
+                ):
+                    return f"line {line} may put {posixpath.basename(path)} in {folder}", None
+            elif posixpath.basename(word) and fnmatch.fnmatchcase(posixpath.basename(word), pattern):
+                return f"line {line} may create {word}", None
+        root = [(name, None) for name in _OFFICIAL_ROOT] if folder == "/" else []
+        for name, copy_line in [*root, *_names_in_folder(copies, dirs, folder)]:
+            if fnmatch.fnmatchcase(name, pattern):
+                by = (
+                    f"the COPY on line {copy_line}"
+                    if copy_line is not None
+                    else "the image"
+                    if name in _OFFICIAL_ROOT
+                    else "a WORKDIR"
+                )
+                return f"{by} puts {name} in {folder}", name
+        return None
+
     def check_glob(glob: str, install: _Install) -> None:
         """An unquoted `name[extra]` is read as written only when the folder the install runs in can't hold a name
         the glob matches (`sixa` for `six[a]`, which the shell would put in its place). A project path with extras
@@ -5222,48 +5257,16 @@ def _dockerfile_requirements(
                 folder = "/" + posixpath.normpath(head or "/").lstrip("/")
             elif folder is not None:
                 folder = posixpath.normpath(posixpath.join(folder, head))
-        why = None
-        if folder is None:
-            why = "the folder it runs in isn't known"
-        elif not image_read:
-            why = f"the image may have files in {folder}"
-        elif (folder != "/" or not official) and (folder == "/" or folder.split("/")[1] in _IMAGE_FOLDERS):
-            why = f"{folder} is a folder of the image, which may hold files"
-        if why is None and folder is not None:
-            if copy := next((c for c in copies if c.foreign is not None and _within(c.dest, {folder})), None):
-                why = f"the COPY --from={copy.foreign} on line {copy.line} may put files in {folder}"
-        if why is None and folder is not None:
-            for line, word, cwd in [*reader.mentions[: install.seen], *reader.created[: install.created]]:
-                if word.startswith("/") or cwd is not None:
-                    path = posixpath.normpath(posixpath.join(cwd or "/", word))
-                    if path == folder or folder.startswith(path.rstrip("/") + "/"):
-                        why = f"line {line} may put files in {folder}"
-                        break
-                    if posixpath.dirname(path) == folder and (
-                        fnmatch.fnmatchcase(posixpath.basename(path), pattern) or re.search(r"[*?\[]", path)
-                    ):
-                        why = f"line {line} may put {posixpath.basename(path)} in {folder}"
-                        break
-                elif posixpath.basename(word) and fnmatch.fnmatchcase(posixpath.basename(word), pattern):
-                    why = f"line {line} may create {word}"
-                    break
-        if why is None:
-            assert folder is not None
-            root = [(name, None) for name in _OFFICIAL_ROOT] if folder == "/" else []
-            for name, copy_line in [*root, *_names_in_folder(copies, dirs, folder)]:
-                if fnmatch.fnmatchcase(name, pattern):
-                    by = (
-                        f"the COPY on line {copy_line}"
-                        if copy_line is not None
-                        else "the image"
-                        if name in _OFFICIAL_ROOT
-                        else "a WORKDIR"
-                    )
-                    raise DockerfileError(
-                        f"line {number}: {glob} is a glob to the shell, and {by} puts {name} in {folder}, "
-                        f"which it matches, so pip would install {name}: {quote}"
-                    )
+        if fnmatch.fnmatchcase("..", pattern) or fnmatch.fnmatchcase(".", pattern):
+            # `.[a.b]`: shells differ on whether a glob matches `.` and `..` (bash 5.2's globskipdots).
+            raise DockerfileError(
+                f"line {number}: {glob} is a glob to the shell, and some shells match it against {pattern[0]}.: {quote}"
+            )
+        if (held := folder_may_hold(folder, pattern, install)) is None:
             return
+        why, name = held
+        if name is not None:
+            why += f", which it matches, so pip would install {name}"
         raise DockerfileError(f"line {number}: {glob} is a glob to the shell, and {why}: {quote}")
 
     python_dirs: dict[str, tuple[int, list[str]]] = {}  # ENV PYTHONPATH and the others: (line, their folders)
@@ -5317,7 +5320,11 @@ def _dockerfile_requirements(
         own += [(requirement_to_package(name, ""), name, f"{tool} install {name}", not hosts) for name in install.names]
         if project is not None:
             host, packages = project
-            own += [(pkg, host.name, host.name, True) for pkg in packages]
+            try:
+                label = host.relative_to(context).as_posix()  # sub/pyproject.toml, as the build context holds it
+            except ValueError:
+                label = host.name
+            own += [(pkg, label, label, True) for pkg in packages]
         if local := next((entry for entry in own if entry[0].key in local_projects), None):
             # pip finds the local project already installed (`Requirement already satisfied`), or replaces it,
             # depending on its version: either way, PyPI's release of that name isn't the answer.
@@ -5574,6 +5581,67 @@ def _dockerfile_requirements(
         if unread := next((copy for copy in copies if copy.error), None):
             raise DockerfileError(f"line {unread.line}: {unread.error}")
 
+    def build_hook_problem(data: dict, folder: str, install: _Install) -> str | None:
+        """Why the project's build backend may give the built project other dependencies than [project] names,
+        outside `dynamic`, or None. pip reads the metadata of the wheel the backend builds (hatchling under pip
+        builds the whole wheel: it leaves out the prepare_metadata hooks when PIP_BUILD_TRACKER is set)."""
+        editable = install.project is not None and install.project.editable
+
+        def table(parent: object, *keys: str) -> dict | None:
+            for key in keys:
+                parent = parent.get(key, {}) if isinstance(parent, dict) else None
+            return parent if isinstance(parent, dict) else None
+
+        build_system = table(data, "build-system") or {}
+        backend = build_system.get("build-backend")
+        if not isinstance(backend, str):
+            return None
+        if backend.split(".")[0] == "pdm":
+            # pdm-backend runs pdm_build.py beside pyproject.toml (or [tool.pdm.build] custom-hook) and the
+            # pdm.build.hook entry points of the packages in the build environment; each may change the metadata.
+            pdm_build = table(data, "tool", "pdm", "build")
+            if pdm_build is None:
+                return "its [tool.pdm.build] isn't a table"
+            if "custom-hook" in pdm_build:
+                return "pdm-backend runs the [tool.pdm.build] custom-hook, which may change the dependencies"
+            if held := folder_may_hold(folder, "pdm_build.py", install):
+                return (
+                    f"pdm-backend runs a pdm_build.py beside pyproject.toml, which may change the dependencies, and "
+                    f"{held[0]}"
+                )
+            requires = build_system.get("requires")
+            if not isinstance(requires, list):
+                return "pdm-backend's [build-system] requires isn't a list"
+            for text in requires:
+                try:
+                    name = canonicalize_name(Requirement(text).name) if isinstance(text, str) else None
+                except InvalidRequirement:
+                    name = None
+                if name not in ("pdm-backend", "pdm-pep517"):
+                    return (
+                        f"[build-system] requires {_shown(str(text), 40)} beside pdm-backend, which runs the build "
+                        "hooks other packages install, and they may change the dependencies"
+                    )
+            if editable and pdm_build.get("editable-backend") == "editables":
+                return (
+                    "pdm-backend's editable-backend = \"editables\" adds editables to an editable install's "
+                    "dependencies"
+                )
+        if backend.split(".")[0] == "hatchling":
+            # hatchling runs the build hooks configured in [tool.hatch.build] or its wheel target, which may add
+            # dependencies (build_data["dependencies"]), and reads a hatch.toml beside pyproject.toml over [tool.hatch].
+            build = table(data, "tool", "hatch", "build")
+            wheel = table(build, "targets", "wheel")
+            if build is None or wheel is None:
+                return "its [tool.hatch.build] isn't a table"
+            if "hooks" in build or "hooks" in wheel:
+                return "hatchling runs the build hooks in [tool.hatch.build], which may add dependencies"
+            if held := folder_may_hold(folder, "hatch.toml", install):
+                return f"hatchling reads a hatch.toml beside pyproject.toml, which may set build hooks, and {held[0]}"
+            if editable and (wheel.get("dev-mode-exact") or build.get("dev-mode-exact")):
+                return "hatchling's dev-mode-exact adds editables to an editable install's dependencies"
+        return None
+
     def read_project(install: _Install) -> None:
         project = install.project
         assert project is not None
@@ -5615,28 +5683,25 @@ def _dockerfile_requirements(
                 f"line {number}: {what}: {shown} has uv settings that pip ignores "
                 f"({', '.join(uv_only)}), so wheelgap can't answer as pip installs it"
             )
+        if problem := build_hook_problem(tomllib.loads(host.read_text(encoding="utf-8")), folder, install):
+            raise DockerfileError(f"line {number}: {what}: {problem}, so wheelgap can't read what pip installs")
         provided = source.pyproject_extras or {}
         known = [extra for extra in project.extras if extra in provided]
-        unknown = [extra for extra in project.extras if extra not in provided]
         if project.extras and source.pyproject_dynamic_extras:
             raise DockerfileError(
                 f"line {number}: {what}: {shown} lists optional-dependencies in [project] dynamic, so the build "
                 "backend sets the extras, and wheelgap can't read them"
             )
-        if unknown:
-            # Whether the built project provides an extra [project] doesn't name isn't certain when other settings
-            # may add extras: poetry-core may build them from [tool.poetry.extras], and older setuptools releases
-            # kept a setup.py or setup.cfg extras_require that pyproject.toml doesn't name (warning only that it
-            # would be ignored later), so a project pinning one may still provide it.
-            tool = tomllib.loads(host.read_text(encoding="utf-8")).get("tool")
-            beside = {name for name, _ in _names_in_folder(copies, dirs, folder)} & {"setup.py", "setup.cfg"}
-            if isinstance(tool, dict) and isinstance(tool.get("poetry"), dict):
-                beside.add("[tool.poetry]")
-            if beside:
-                raise DockerfileError(
-                    f"line {number}: {what}: {shown} has no extra {unknown[0]} in [project] optional-dependencies, "
-                    f"and {' or '.join(sorted(beside))} may give the project one, which wheelgap doesn't read"
-                )
+        if unknown := next((extra for extra in project.extras if extra not in provided), None):
+            # pip only warns about an extra the built project doesn't provide ("... does not provide the extra ...")
+            # and installs it without it, but the backend may still provide one [project] doesn't name: a
+            # pdm-backend pdm_build.py hook can add optional-dependencies without listing them in dynamic, and pip
+            # then installs that extra without a word.
+            raise DockerfileError(
+                f"line {number}: {what}: {shown} has no extra {unknown} in [project] optional-dependencies, and the "
+                "build backend may still provide one, so wheelgap can't tell what pip installs for it: drop the "
+                "extra from the line, or name it in optional-dependencies"
+            )
         try:
             select_pyproject_extras(source, known, False)
         except SourceError as e:
@@ -5649,15 +5714,6 @@ def _dockerfile_requirements(
         if known:
             read += f" with its extras {', '.join(known)}"
         message = f"{what} reads {read}; the project's own wheel and its isolated build requirements aren't checked"
-        if unknown:
-            # pip asks the built project for each extra and only warns about one it doesn't provide ("... does not
-            # provide the extra ..." in ExtrasCandidate.iter_dependencies, pip's resolution/resolvelib/candidates.py),
-            # then installs the project without it. A [project] table that doesn't list optional-dependencies as
-            # dynamic provides exactly the extras it names.
-            names = ", ".join(unknown)
-            message += (
-                f"; {shown} has no extra {names}, and pip only warns about that and installs the project without it"
-            )
         report.notes.append((number, "local-project", message))
         found.setdefault(host, number)
         installed_by_uv[host] = False
