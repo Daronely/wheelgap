@@ -6,10 +6,27 @@ time it resolves. Durations are read with uv's grammar, which is the jiff crate'
 import re
 from datetime import UTC, datetime, timedelta
 
+# Artifact upload times come from PyPI and are plain RFC 3339: nothing else is checked against them.
 _TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)", re.ASCII
 )
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+# A date as uv reads one: the extended form, or the basic form without dashes. uv refuses 9999-12-31, whose ending
+# midnight a datetime can't hold either; it reads 0000-01-01, which parse_cutoff has to clamp (see below).
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{8}", re.ASCII)
+# A timestamp as uv reads one. Its parser is jiff's, which also takes the basic form (20250101T000000Z), a space
+# where the T goes, no seconds at all (2025-01-01T00:00), a comma for the fraction, an offset written +HH, +HHMM
+# or +HH:MM, and -- because it reads the civil fields before the offset -- anything in the offset's two fields, so
+# +25:00 or +24:30 are read and applied too, and a leap second (23:59:60) is a second of its own. A timestamp with
+# no offset is UTC, which uv does not read from the local time zone.
+_CUTOFF_TIMESTAMP = re.compile(
+    r"(?P<date>\d{4}-\d{2}-\d{2}|\d{8})[Tt ]"
+    r"(?P<hour>\d{2})(?::?(?P<minute>\d{2}))?(?::?(?P<second>\d{2}))?"
+    r"(?:[.,](?P<fraction>\d{1,9}))?"
+    r"(?:(?P<zulu>[Zz])|(?P<sign>[+-])(?P<zone_hour>\d{2})"
+    r"(?::?(?P<zone_minute>\d{2}))?(?::?(?P<zone_second>\d{2}))?)?",
+    re.ASCII,
+)
+_DATE_LIKE = re.compile(r"[+-]?\d{4}-|\d{6,8}\Z", re.ASCII)
 
 
 class UploadTimeError(ValueError):
@@ -23,6 +40,52 @@ def timestamp(value: object) -> datetime:
         return datetime.fromisoformat(value.upper()).astimezone(UTC)
     except (OverflowError, OSError):
         raise ValueError(f"{value} is out of range") from None
+
+
+def cutoff_timestamp(value: object) -> datetime:
+    """A timestamp as uv reads it, or the cutoff it gives when a datetime can't hold that: a year before 1 becomes
+    the earliest datetime, and so does an offset that reaches back past it, since no file was uploaded before either.
+    """
+    if not isinstance(value, str):
+        raise ValueError("expected an RFC 3339 timestamp or a date")
+    match = _CUTOFF_TIMESTAMP.fullmatch(value)
+    if match is None:
+        raise ValueError("expected a timestamp such as 2025-01-01T00:00:00Z, or a date such as 2025-01-01")
+    fields = match.groupdict()
+    date = fields["date"]
+    if "-" in date:
+        year, month, day = (int(part) for part in date.split("-"))
+    else:
+        year, month, day = int(date[:4]), int(date[4:6]), int(date[6:])
+    hour, minute, second = (int(fields[name] or 0) for name in ("hour", "minute", "second"))
+    if second > 60:
+        raise ValueError(f"{value} is not a timestamp uv reads: a second runs to 60")
+    fraction = fields["fraction"] or ""
+    # uv keeps whole milliseconds, and a fraction longer than six digits only ever differs below that.
+    microsecond = int(fraction.ljust(6, "0")[:6]) if fraction else 0
+    offset = timedelta(0)
+    if fields["sign"]:
+        # uv's offset runs to 25:59:59 (a leap-second-aware zone can be further out than a real one), and its
+        # minutes and seconds to 59.
+        hours, minutes, seconds = (int(fields[name] or 0) for name in ("zone_hour", "zone_minute", "zone_second"))
+        if hours > 25 or minutes > 59 or seconds > 59:
+            raise ValueError(f"{value} is not a timestamp uv reads: an offset runs to 25:59:59")
+        offset = timedelta(hours=hours, minutes=minutes, seconds=seconds)
+        offset = -offset if fields["sign"] == "-" else offset
+    if year < datetime.min.year:
+        return _FIRST
+    try:
+        moment = datetime(year, month, day, hour, minute, min(second, 59), microsecond, tzinfo=UTC)
+    except ValueError as invalid:
+        raise ValueError(f"{value} is not a date uv reads: {invalid}") from None
+    # A leap second is the second after :59, which a datetime has no field for.
+    leap = timedelta(seconds=1) if second == 60 else timedelta(0)
+    try:
+        return moment + leap - offset
+    except OverflowError:
+        # uv refuses a timestamp in the last day or so of year 9999 rather than giving the cutoff it would mean; a
+        # datetime holds it, and every upload is before it either way, so wheelgap reads it.
+        return _FIRST if offset > timedelta(0) else _LAST
 
 
 def current_time() -> datetime:
@@ -126,6 +189,7 @@ _FRACTION_NANOS = {  # the nanoseconds in a fraction (in billionths) of a unit; 
 _EARLIEST_SECONDS = -377_705_023_201
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _FIRST = datetime.min.replace(tzinfo=UTC)
+_LAST = datetime.max.replace(tzinfo=UTC)
 
 
 class _Span:
@@ -328,7 +392,7 @@ def span_before(nanoseconds: int, now: datetime) -> datetime:
 
 def is_duration(value: object) -> bool:
     """Whether uv reads `value` as a duration rather than a date or timestamp (it tries those first)."""
-    if not isinstance(value, str) or _DATE.fullmatch(value) or _TIMESTAMP.fullmatch(value):
+    if not isinstance(value, str) or _DATE.fullmatch(value) or _CUTOFF_TIMESTAMP.fullmatch(value):
         return False
     try:
         parse_span(value)
@@ -338,19 +402,24 @@ def is_duration(value: object) -> bool:
 
 
 def parse_cutoff(value: object, now: datetime | None = None) -> datetime:
-    """An RFC 3339 timestamp; a date: as uv reads one, the midnight that ends it in the local time zone; or a
-    duration, counted back from `now` (default: the current time), as uv counts it back each time it resolves."""
+    """A timestamp as uv reads one; a date: as uv reads one, the midnight that ends it in the local time zone; or
+    a duration, counted back from `now` (default: the current time), as uv counts it back each time it resolves."""
     if isinstance(value, str) and _DATE.fullmatch(value):
+        if value.startswith("0000"):
+            # uv reads year 0; a datetime starts at year 1, and no file predates either. Reading the rest of the
+            # date against year 1 still refuses a month or day uv refuses.
+            datetime.fromisoformat("0001" + value[4:])
+            return _FIRST
         try:
             return (datetime.fromisoformat(value) + timedelta(days=1)).astimezone(UTC)
         except (OverflowError, OSError):
             raise ValueError(f"{value} is out of range") from None
     try:
-        return timestamp(value)
+        return cutoff_timestamp(value)
     except ValueError as not_a_timestamp:
-        # uv tries a timestamp, then a date, then a duration. Text that starts like a date (2025-...) is one of
-        # the first two written in a way wheelgap doesn't read, never a duration: say that.
-        if not isinstance(value, str) or re.match(r"[+-]?\d{4}-", value):
+        # uv tries a timestamp, then a date, then a duration. Text that starts like a date (2025-...) or is a date's
+        # digits alone is one of the first two written in a way wheelgap doesn't read, never a duration: say that.
+        if not isinstance(value, str) or _DATE_LIKE.search(value):
             raise
         try:
             nanoseconds = parse_span(value)
