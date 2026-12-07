@@ -172,8 +172,8 @@ When no install line is left to read, that is an error too, and it names the lin
 **PyTorch's index.** A plain `RUN pip install NAME...` or `RUN pip install -r FILE` (`--requirement FILE`, with
 or without names) accepts, after `install`, the pip flags above that are taken and ignored, such as `--no-cache-dir`,
 `--upgrade`, `--quiet`, `--progress-bar off`, `--root-user-action ignore` and `--disable-pip-version-check`, but not
-`--no-deps` or `--prefer-binary`. A `RUN uv pip install --system NAME...`
-(or with `ENV UV_SYSTEM_PYTHON=1`) with only uv's own output, cache and link options (`--no-cache`, `--link-mode`,
+`--no-deps` or `--prefer-binary`. A `RUN uv pip install --system NAME...` or `RUN uv pip install --system -r FILE`
+(`--requirement` or `--requirements`, with a plain `FILE` named `*.txt` or `*.in`, with or without names; or with `ENV UV_SYSTEM_PYTHON=1`) with only uv's own output, cache and link options (`--no-cache`, `--link-mode`,
 `-q`) is also read. For either installer, the `RUN` may have a cache mount and must have one `--index-url` or
 `--extra-index-url` on the exact HTTPS host `download.pytorch.org`. For example,
 `RUN pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu` lists `torch` as
@@ -188,8 +188,9 @@ warns, `--json` sets
 set. Index URLs are not printed. Other index choices, mirrors, URLs with credentials, ports, queries or fragments,
 compound commands, a `-c FILE`, a quoted or variable `FILE`, a `pylock.toml` and other pip options such as `--no-deps`
 are still refused, as is a `uv pip install` line with
-`-r`, `-c`, `-U`, `--reinstall` or `--reinstall-package` (which would also replace what earlier lines installed) or
-without `--system`.
+a `-r` FILE uv reads another way (`pyproject.toml`, `pylock.toml`, a script), `-c`, `-U`, `--reinstall` or `--reinstall-package` (which would also replace what earlier lines installed),
+a `--requirements=FILE` or `-rFILE` spelling, option lines in `FILE` or the files it includes (such as an
+`--extra-index-url` of its own), or without `--system`.
 
 **`uv pip install` flags.** `--system` (or an earlier `ENV UV_SYSTEM_PYTHON=1` or
 `=true`) is required: without it uv installs into a virtual environment. Any other flag is an error, pip's own among
