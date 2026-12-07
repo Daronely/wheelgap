@@ -20,6 +20,7 @@ from typing import NoReturn
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from . import dockerignore
@@ -35,6 +36,7 @@ from .sources import (
     load_file,
     parse_requirements,
     requirement_to_package,
+    select_pyproject_extras,
     uv_lock_settings_above,
 )
 from .targets import ALPINE_MUSL, DEBIAN_GLIBC
@@ -3092,7 +3094,10 @@ class InputsReport:
     # For names this run can't check: the original foreign-index line, by canonical name in each input.
     pytorch_named: dict[int, dict[str, int]] = field(default_factory=dict)
     pytorch_files: dict[Path, dict[str, int]] = field(default_factory=dict)
-    projects: set[Path] = field(default_factory=set)  # files read as metadata, not as -r files
+    # pyproject.toml files read as a local project's metadata, not as -r files: the extras the project provides that
+    # its installs ask for (canonical names, all its install lines together), and how the first install names it.
+    projects: dict[Path, list[str]] = field(default_factory=dict)
+    project_installs: dict[Path, str] = field(default_factory=dict)
 
     def passed(self, kind: str, number: int) -> None:
         lines = self.passed_over.setdefault(kind, [])
@@ -3127,7 +3132,7 @@ class _Install:
     upgrade: bool = False  # --upgrade/-U, which replaces a version already in the image
     env: str | None = None  # the venv it installs into (a `python -m venv` folder), or None for the image's Python
     scripts: int = 0  # how many commands that run the project's own scripts come before it (InputsReport.scripts)
-    project: bool = False  # pip installs the local project at .
+    project: _ProjectInstall | None = None  # pip installs a local project folder (`pip install .`)
     sync: bool = False  # `uv sync`, which installs the lock beside pyproject.toml in its working folder
     sync_no_dev: bool = False  # `uv sync --no-dev`
     no_python_downloads: bool = False  # `uv sync --no-python-downloads`, which stops uv fetching a Python a pin names
@@ -4368,6 +4373,11 @@ class _RunReader:
             for level in (pre_install, _read_uv_flags([word.text for word in args[1:]], "install")[0]):
                 if problem := _uv_flags_problem(level):
                     stop(f"`{shown}`: {problem}")
+        if not uv and (local := _pip_project(args[1:])) is not None:
+            project, glob = local
+            return "install", _Install(
+                False, [], [], False, [], None, None, globs=(glob,) if glob else (), project=project
+            )
         # An unquoted name[extra] is a glob to the shell, which leaves it as written unless a file of that very
         # shape (the name plus one letter of the extras) is in the folder: read as the requirement it spells, once
         # read_install has checked that the folder holds no such file (_Install.globs).
@@ -4376,8 +4386,7 @@ class _RunReader:
                 if word.text.startswith(("-e", "--editable")) or (i and args[i - 1].text in ("-e", "--editable")):
                     stop(
                         f"{tool} install -e {word.text.removeprefix('--editable=').removeprefix('-e')}: an editable "
-                        "install of a project folder isn't read by --dockerfile-inputs yet: only requirements files "
-                        "and requirements by name are"
+                        f"install of a project folder isn't read by --dockerfile-inputs on this line: {_PROJECT_FORMS}"
                     )
                 _command_line_requirement(number, tool, word.text)  # a project folder or a file: says so
         rest = [word.text for word in args]
@@ -4426,8 +4435,6 @@ class _RunReader:
                 # A pip other than the newest may pick other files (older pips don't know newer manylinux tags).
                 return "warning", f"`{shown}`, which installs a pip version wheelgap doesn't answer for"
             return "installer-tools", " ".join(dict.fromkeys(tools))
-        if not uv and rest[1:] in (["."], ["--no-cache-dir", "."], [".", "--no-cache-dir"]):
-            return "install", _Install(False, [], [], False, [], None, None, project=True)
         files, constraints, prefer_binary, names, no_deps, upgrade = _pip_install_files(number, rest, uv, uv_system)
         return "install", _Install(
             uv,
@@ -4721,7 +4728,7 @@ def _command_line_requirement(number: int, tool: str, text: str) -> str:
     if local and "://" not in text:
         raise DockerfileError(
             f"line {number}: {tool} install {text}: a project folder or a file is installed here, which "
-            "--dockerfile-inputs doesn't read yet: only requirements files and requirements by name are"
+            f"--dockerfile-inputs doesn't read on this line: {_PROJECT_FORMS}"
         )
     try:
         requirement = Requirement(text)
@@ -4733,6 +4740,88 @@ def _command_line_requirement(number: int, tool: str, text: str) -> str:
             "--dockerfile-inputs doesn't read (the text is left out, since a URL may hold credentials)"
         )
     return text
+
+
+# What is read of a local project install, for the messages that refuse the other forms.
+_PROJECT_FORMS = (
+    "a project folder is read only as `pip install PATH`, `PATH[extras]` or `-e PATH` alone on the line (with "
+    "--no-cache-dir at most), not with uv pip, other options or other requirements"
+)
+# A local project as `pip install` names it: a folder, with [extras] after it. pip strips a trailing `[...]` off a path
+# and reads it as extras, lowercased (_strip_extras and convert_extras in pip 26.2's req/constructors.py); the path
+# and the extras here hold no other bracket, so both splits agree. A path is a word with a `/` or a leading dot
+# (_looks_like_path there); the characters are kept to plain ones, since pip reads `;` as markers and `@` as a URL.
+_PIP_PROJECT = re.compile(r"(?P<path>[A-Za-z0-9._/-]+?)(?P<extras>\[[^\[\]]+\])?", re.ASCII)
+
+
+@dataclass(frozen=True)
+class _ProjectInstall:
+    """`pip install [-e] PATH[extras]`: the local project pip builds and installs."""
+
+    path: str  # as written, without the extras
+    extras: tuple[str, ...]  # canonical names, in order, as pip asks the project for them
+    editable: bool
+    shown: str  # the words as written, for messages: `-e ./sub[dev]`
+
+
+def _pip_project(words: Sequence[_Word]) -> tuple[_ProjectInstall, str | None] | None:
+    """The project folder a `pip install` installs, and the word the shell may expand as a glob (an unquoted
+    `.[dev]`), when the words after `install` are one `PATH`, `PATH[extras]`, `-e PATH` or `--editable PATH` (also
+    `-ePATH` and `--editable=PATH`) with any `--no-cache-dir`. None for anything else, which the caller reads as it
+    reads other installs."""
+    project: _ProjectInstall | None = None
+    glob = None
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if not (word.exact or word.brackets):
+            return None
+        if word.exact and word.text == "--no-cache-dir":
+            i += 1
+            continue
+        if project is not None:
+            return None
+        editable = True
+        shown = word.text
+        if word.text in ("-e", "--editable") and word.exact:
+            if i + 1 == len(words) or not (words[i + 1].exact or words[i + 1].brackets):
+                return None
+            i += 1
+            word = words[i]
+            value = word.text
+            shown += f" {value}"
+        elif word.text.startswith("--editable="):
+            value = word.text.removeprefix("--editable=")
+        elif word.text.startswith("-e"):
+            value = word.text.removeprefix("-e")
+        else:
+            value, editable = word.text, False
+        m = _PIP_PROJECT.fullmatch(value)
+        if m is None:
+            return None
+        path = m.group("path")
+        if (
+            path.startswith("-")
+            or not ("/" in path or path.startswith("."))
+            or path.lower().endswith(_ARCHIVE_SUFFIXES)
+        ):
+            return None
+        extras: tuple[str, ...] = ()
+        if m.group("extras"):
+            try:
+                parsed = Requirement("placeholder" + m.group("extras").lower())
+            except InvalidRequirement:
+                return None
+            # Requirement.extras is a set: keep the order they are written in for notes.
+            written = [canonicalize_name(e) for e in re.split(r"[\s,]+", m.group("extras")[1:-1].lower()) if e]
+            if set(written) != {canonicalize_name(e) for e in parsed.extras}:
+                return None
+            extras = tuple(dict.fromkeys(written))
+        if word.brackets:
+            glob = word.text
+        project = _ProjectInstall(path, extras, editable, shown)
+        i += 1
+    return (project, glob) if project is not None else None
 
 
 def _pip_install_files(
@@ -4748,7 +4837,7 @@ def _pip_install_files(
         if option in ("-e", "--editable"):
             raise DockerfileError(
                 f"line {number}: {tool} install {option}: an editable install of a project folder isn't read by "
-                "--dockerfile-inputs yet: only requirements files and requirements by name are"
+                f"--dockerfile-inputs on this line: {_PROJECT_FORMS}"
             )
     names: list[str] = []
     files: list[str] = []
@@ -5060,6 +5149,8 @@ def _dockerfile_requirements(
     # (venv or None, package key) -> (line, file, pin or None) of the install that put the package there: what a
     # later install in the same environment finds already installed.
     earlier: dict[tuple[str | None, str], tuple[int, str, str | None]] = {}
+    # The names of the local projects a `pip install PATH` put in the image: (its line, the install as written).
+    local_projects: dict[str, tuple[int, str]] = {}
     # In the same Python environment the installer may keep a build from the uninspected index.
     pytorch_installs: dict[str | None, dict[str, int]] = {}
 
@@ -5120,9 +5211,17 @@ def _dockerfile_requirements(
 
     def check_glob(glob: str, install: _Install) -> None:
         """An unquoted `name[extra]` is read as written only when the folder the install runs in can't hold a name
-        the glob matches (`sixa` for `six[a]`, which the shell would put in its place)."""
+        the glob matches (`sixa` for `six[a]`, which the shell would put in its place). A project path with extras
+        (`./sub[dev]`) is a glob for names in its own folder (`subd` in the working folder)."""
         quote = f"quote it ('{glob}') so the shell leaves it as it is"
         folder = install.cwd
+        pattern = glob
+        if "/" in glob:
+            head, pattern = glob.rsplit("/", 1)
+            if head.startswith("/") or not head:
+                folder = "/" + posixpath.normpath(head or "/").lstrip("/")
+            elif folder is not None:
+                folder = posixpath.normpath(posixpath.join(folder, head))
         why = None
         if folder is None:
             why = "the folder it runs in isn't known"
@@ -5141,18 +5240,18 @@ def _dockerfile_requirements(
                         why = f"line {line} may put files in {folder}"
                         break
                     if posixpath.dirname(path) == folder and (
-                        fnmatch.fnmatchcase(posixpath.basename(path), glob) or re.search(r"[*?\[]", path)
+                        fnmatch.fnmatchcase(posixpath.basename(path), pattern) or re.search(r"[*?\[]", path)
                     ):
                         why = f"line {line} may put {posixpath.basename(path)} in {folder}"
                         break
-                elif posixpath.basename(word) and fnmatch.fnmatchcase(posixpath.basename(word), glob):
+                elif posixpath.basename(word) and fnmatch.fnmatchcase(posixpath.basename(word), pattern):
                     why = f"line {line} may create {word}"
                     break
         if why is None:
             assert folder is not None
             root = [(name, None) for name in _OFFICIAL_ROOT] if folder == "/" else []
             for name, copy_line in [*root, *_names_in_folder(copies, dirs, folder)]:
-                if fnmatch.fnmatchcase(name, glob):
+                if fnmatch.fnmatchcase(name, pattern):
                     by = (
                         f"the COPY on line {copy_line}"
                         if copy_line is not None
@@ -5219,6 +5318,14 @@ def _dockerfile_requirements(
         if project is not None:
             host, packages = project
             own += [(pkg, host.name, host.name, True) for pkg in packages]
+        if local := next((entry for entry in own if entry[0].key in local_projects), None):
+            # pip finds the local project already installed (`Requirement already satisfied`), or replaces it,
+            # depending on its version: either way, PyPI's release of that name isn't the answer.
+            line, installed = local_projects[local[0].key]
+            raise DockerfileError(
+                f"line {number}: {local[2]} requires {local[0].key}, the local project `{installed}` installed on "
+                f"line {line}, which pip may keep instead of fetching it, and --dockerfile-inputs only checks PyPI's"
+            )
         if not install.uv and any(_PIP_PYLOCK_NAME_RE.fullmatch(host.name) for host in hosts):
             # pip installs a lock's own versions over what is there (pip 26.3), and the lock isn't read here.
             for key in [key for key in earlier if key[0] == install.env]:
@@ -5468,15 +5575,21 @@ def _dockerfile_requirements(
             raise DockerfileError(f"line {unread.line}: {unread.error}")
 
     def read_project(install: _Install) -> None:
+        project = install.project
+        assert project is not None
+        what = f"pip install {project.shown}"
         if install.cwd is None:
-            raise DockerfileError(install.cwd_error or f"line {number}: pip install . needs a known working folder")
+            raise DockerfileError(install.cwd_error or f"line {number}: {what} needs a known working folder")
         if dependencies:
-            raise DockerfileError(f"line {number}: pip install . checks only direct project dependencies; drop --deps")
+            raise DockerfileError(f"line {number}: {what} checks only direct project dependencies; drop --deps")
+        # The folder pip builds, and its pyproject.toml as the build context holds it: `./sub` reads sub/pyproject.toml.
+        folder = posixpath.normpath(posixpath.join(install.cwd, project.path))
+        shown = posixpath.normpath(posixpath.join(project.path, "pyproject.toml"))
         try:
-            host = copied_project_file("pyproject.toml", install)
+            host = copied_project_file(posixpath.join(project.path, "pyproject.toml"), install)
         except DockerfileError as e:
             if "isn't copied from the build context" in str(e) and any(
-                name in ("setup.py", "setup.cfg") for name, _ in _names_in_folder(copies, dirs, install.cwd)
+                name in ("setup.py", "setup.cfg") for name, _ in _names_in_folder(copies, dirs, folder)
             ):
                 raise DockerfileError(
                     f"{e}; projects that use setup.py or setup.cfg without pyproject.toml aren't read"
@@ -5492,25 +5605,60 @@ def _dockerfile_requirements(
             error = str(e).removeprefix(f"{host}: ")
             if error.startswith("no [project] table"):
                 error += "; Poetry metadata outside [project] isn't read"
-            raise DockerfileError(f"line {number}: pip install .: pyproject.toml: {error}") from None
+            raise DockerfileError(f"line {number}: {what}: {shown}: {error}") from None
         if source.pyproject_groups_only:
-            raise DockerfileError(f"line {number}: pip install .: pyproject.toml has no [project] table")
+            raise DockerfileError(f"line {number}: {what}: {shown} has no [project] table")
         if uv_only := _uv_only_settings(source):
             # The pyproject reader answers as uv would (wheelgap pyproject.toml); pip ignores these settings, so the
             # rows would show uv's answer for an install pip makes.
             raise DockerfileError(
-                f"line {number}: pip install .: pyproject.toml has uv settings that pip ignores "
+                f"line {number}: {what}: {shown} has uv settings that pip ignores "
                 f"({', '.join(uv_only)}), so wheelgap can't answer as pip installs it"
             )
-        report.projects.add(host)
-        report.notes.append(
-            (
-                number,
-                "local-project",
-                "pip install . reads the direct dependencies in pyproject.toml; "
-                "the project's own wheel and its isolated build requirements aren't checked",
-            ),
-        )
+        provided = source.pyproject_extras or {}
+        known = [extra for extra in project.extras if extra in provided]
+        unknown = [extra for extra in project.extras if extra not in provided]
+        if project.extras and source.pyproject_dynamic_extras:
+            raise DockerfileError(
+                f"line {number}: {what}: {shown} lists optional-dependencies in [project] dynamic, so the build "
+                "backend sets the extras, and wheelgap can't read them"
+            )
+        if unknown:
+            # Whether the built project provides an extra [project] doesn't name isn't certain when other settings
+            # may add extras: poetry-core may build them from [tool.poetry.extras], and older setuptools releases
+            # kept a setup.py or setup.cfg extras_require that pyproject.toml doesn't name (warning only that it
+            # would be ignored later), so a project pinning one may still provide it.
+            tool = tomllib.loads(host.read_text(encoding="utf-8")).get("tool")
+            beside = {name for name, _ in _names_in_folder(copies, dirs, folder)} & {"setup.py", "setup.cfg"}
+            if isinstance(tool, dict) and isinstance(tool.get("poetry"), dict):
+                beside.add("[tool.poetry]")
+            if beside:
+                raise DockerfileError(
+                    f"line {number}: {what}: {shown} has no extra {unknown[0]} in [project] optional-dependencies, "
+                    f"and {' or '.join(sorted(beside))} may give the project one, which wheelgap doesn't read"
+                )
+        try:
+            select_pyproject_extras(source, known, False)
+        except SourceError as e:
+            error = str(e).removeprefix(f"{source.label}: ")
+            raise DockerfileError(f"line {number}: {what}: {shown}: {error}") from None
+        extras = report.projects.setdefault(host, [])
+        extras += [extra for extra in known if extra not in extras]
+        report.project_installs.setdefault(host, what)
+        read = f"the direct dependencies in {shown}"
+        if known:
+            read += f" with its extras {', '.join(known)}"
+        message = f"{what} reads {read}; the project's own wheel and its isolated build requirements aren't checked"
+        if unknown:
+            # pip asks the built project for each extra and only warns about one it doesn't provide ("... does not
+            # provide the extra ..." in ExtrasCandidate.iter_dependencies, pip's resolution/resolvelib/candidates.py),
+            # then installs the project without it. A [project] table that doesn't list optional-dependencies as
+            # dynamic provides exactly the extras it names.
+            names = ", ".join(unknown)
+            message += (
+                f"; {shown} has no extra {names}, and pip only warns about that and installs the project without it"
+            )
+        report.notes.append((number, "local-project", message))
         found.setdefault(host, number)
         installed_by_uv[host] = False
         used_constraints[host] = ()
@@ -5520,6 +5668,8 @@ def _dockerfile_requirements(
         if previous := pytorch_installs.get(install.env):
             report.pytorch_files.setdefault(host, {}).update(previous)
         kept_versions(install, (), (), (host, source.packages))
+        if source.pyproject_name is not None:
+            local_projects.setdefault(source.pyproject_name, (number, what))
 
     def read_install(install: _Install) -> None:
         if run_error:
@@ -5638,6 +5788,8 @@ def _dockerfile_requirements(
         if install.project:
             if unread := next((copy for copy in copies if copy.error), None):
                 raise DockerfileError(f"line {unread.line}: {unread.error}")
+            for glob in install.globs:  # an unquoted `.[dev]`: which folder pip gets depends on it
+                check_glob(glob, install)
             read_project(install)
             return
         constraint_paths = tuple(copied_requirements(file, "-c", uv, install) for file in install.constraints)

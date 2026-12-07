@@ -2642,8 +2642,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                         )
                         continue
                     if requirements in inputs_report.projects:
+                        installed = inputs_report.project_installs[requirements]
                         print(
-                            f"wheelgap: note: {args.dockerfile}:{install_line}: RUN pip install . reads {requirements}",
+                            f"wheelgap: note: {args.dockerfile}:{install_line}: RUN {installed} reads {requirements}",
                             file=sys.stderr,
                         )
                         continue
@@ -2905,6 +2906,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                     else []
                 )
                 for source in sources:
+                    if source.path is not None and source.path in inputs_report.projects:
+                        # `pip install .[dev]`: the extras the project provides that its install lines ask for.
+                        select_pyproject_extras(source, inputs_report.projects[source.path], False)
                     if source.path is not None and (pytorch := inputs_report.pytorch_files.get(source.path)):
                         mark_pytorch_packages(source, args.dockerfile, pytorch)
                 for (named_line, named_texts, by_uv), line_files in zip(
@@ -3003,7 +3007,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         if inputs_report.projects and (from_cli or args.only_group):
             raise SourceError(
                 "--extra, --all-extras, --group, --only-group and --no-dev don't apply to "
-                "pip install . with --dockerfile-inputs: that install selects only direct project dependencies"
+                "pip install . with --dockerfile-inputs: the install line picks the project's extras"
             )
         # pyproject.toml inputs take --extra / --all-extras for [project] optional-dependencies. Configured
         # extras and groups don't apply to them; groups are selected explicitly as with pip --group.
