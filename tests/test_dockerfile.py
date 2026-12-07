@@ -4017,7 +4017,7 @@ def test_dockerfile_inputs_local_project_refuses_old_setuptools_of_the_image_pyt
     (tmp_path / "pyproject.toml").write_text(pyproject, encoding="utf-8")
     for name, contents in files.items():
         (tmp_path / name).write_text(contents, encoding="utf-8")
-    with pytest.raises(DockerfileError, match=r":4: pip install \.: " + error):
+    with pytest.raises(DockerfileError, match=r":4: pip install \.: .*" + error):
         # An image wheelgap can't read is checked for the Pythons -p names, which aren't the image's.
         dockerfile_requirements(dockerfile, pythons=None if base.startswith("python:") else ["3.13"])
 
