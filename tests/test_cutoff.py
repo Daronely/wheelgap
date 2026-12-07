@@ -54,21 +54,25 @@ def test_out_of_range_cutoffs_are_refused_not_a_crash(value):
         parse_cutoff(value)
 
 
-# Every row here was checked against uv 0.13.13: `uv lock --exclude-newer=TEXT` reads each one, and a lockfile's
-# boundary showed the cutoff it applies is the one asserted here (no offset is UTC, not the local zone; an offset is
-# applied; a leap second is the second after :59).
+# Every row here was checked against uv 0.13.13: the exclude-newer it writes to uv.lock for `[tool.uv] exclude-newer`
+# set to TEXT is the cutoff asserted here.
 UV_READS_TIMESTAMPS = [
-    ("2025-01-01T00:00:00", datetime(2025, 1, 1, tzinfo=UTC)),
-    ("2025-01-01 00:00:00", datetime(2025, 1, 1, tzinfo=UTC)),
     ("2025-01-01t00:00:00z", datetime(2025, 1, 1, tzinfo=UTC)),
-    ("2025-01-01T00:00", datetime(2025, 1, 1, tzinfo=UTC)),
-    ("2025-01-01T00", datetime(2025, 1, 1, tzinfo=UTC)),
+    ("2025-01-01 00:00:00Z", datetime(2025, 1, 1, tzinfo=UTC)),
+    ("2025-01-01T00:00Z", datetime(2025, 1, 1, tzinfo=UTC)),
+    ("2025-01-01T00Z", datetime(2025, 1, 1, tzinfo=UTC)),
     ("2025-01-01T000000Z", datetime(2025, 1, 1, tzinfo=UTC)),
     ("20250101T000000Z", datetime(2025, 1, 1, tzinfo=UTC)),
+    ("20250101T00:00:00Z", datetime(2025, 1, 1, tzinfo=UTC)),
     ("2025-01-01T00:00:00,5Z", datetime(2025, 1, 1, 0, 0, 0, 500_000, tzinfo=UTC)),
     ("2025-01-01T05:30:00+0530", datetime(2025, 1, 1, tzinfo=UTC)),
+    ("2025-01-01T05:00:00+05", datetime(2025, 1, 1, tzinfo=UTC)),
+    ("2025-01-01T05:30:15+05:30:15", datetime(2025, 1, 1, tzinfo=UTC)),
     ("2025-01-01T00:00:00+25:00", datetime(2024, 12, 30, 23, 0, tzinfo=UTC)),  # uv's offset runs to 25:59:59
-    ("2025-01-01T00:00:60Z", datetime(2025, 1, 1, 0, 1, tzinfo=UTC)),  # a leap second is the second after :59
+    # A leap second is read as :59: uv writes 2025-01-01T00:00:59Z and 2025-01-01T22:59:59Z for these.
+    ("2025-01-01T00:00:60Z", datetime(2025, 1, 1, 0, 0, 59, tzinfo=UTC)),
+    ("2025-01-01T23:59:60+01:00", datetime(2025, 1, 1, 22, 59, 59, tzinfo=UTC)),
+    ("9999-12-30T22:00:00Z", datetime(9999, 12, 30, 22, 0, tzinfo=UTC)),  # jiff's last timestamp
 ]
 
 
@@ -78,20 +82,53 @@ def test_timestamp_forms_uv_reads_are_read(text, cutoff):
     assert not is_duration(text)
 
 
+@pytest.mark.parametrize("text", ["2025-01-01T00:00:00", "2025-01-01 12:00", "2025-01-01T23:59:59", "20250101T0000"])
+def test_timestamp_without_an_offset_is_its_whole_local_day(text):
+    # uv keeps only the date: in TZ=UTC it writes 2025-01-02T00:00:00Z to uv.lock for each of these, and in
+    # Asia/Tehran 2025-01-01T20:30:00Z, the same as for the date 2025-01-01 alone.
+    assert parse_cutoff(text, NOW) == parse_cutoff("2025-01-01", NOW)
+
+
 def test_basic_date_ends_its_whole_local_day_like_an_extended_one():
     assert parse_cutoff("20250101") == parse_cutoff("2025-01-01")
 
 
-def test_year_zero_is_before_every_upload():
-    # uv reads it; a datetime starts at year 1, and no file predates either.
-    assert parse_cutoff("0000-01-01", NOW) == datetime.min.replace(tzinfo=UTC)
-    with pytest.raises(ValueError):
-        parse_cutoff("0000-13-01", NOW)  # uv refuses the month, so the year must not hide it
+@pytest.mark.parametrize(
+    "text", ["0000-01-01", "0000-02-29", "0000-02-29T00:00Z", "0000-06-01T00:00", "0001-01-01T00:00:00+01:00"]
+)
+def test_year_zero_is_before_every_upload(text):
+    # uv reads each of these; a datetime starts at year 1, and no file predates either.
+    assert parse_cutoff(text, NOW) == datetime.min.replace(tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
     "text",
-    ["2025-01-01T00:00:00+25:60", "2025-01-01T00:00:61Z", "2025-01-01T0", "2025011", "2025-01-01T00:00:"],
+    [
+        "2025-01-01T00:00:00+25:60",
+        "2025-01-01T00:00:00+26:00",
+        "2025-01-01T00:00:61Z",
+        "2025-01-01T24:00Z",
+        "2025-01-01T25:00",
+        "2025-01-01T0",
+        "2025011",
+        "2025-01-01T00:00:",
+        # A fraction only follows the seconds.
+        "2025-01-01T00:30.5Z",
+        "2025-01-01T00.5Z",
+        "2025-01-01T00:30.5",
+        # Colons or none, within the time and within the offset.
+        "2025-01-01T00:0000Z",
+        "2025-01-01T0000:00Z",
+        "2025-01-01T00:00:00+05:3000",
+        "2025-01-01T00:00+05:3015",
+        # A month or day year 0 doesn't have, and a time no day has: uv refuses them whatever the year.
+        "0000-13-01",
+        "0000-02-30T00:00Z",
+        "0000-01-01T25:00Z",
+        # After jiff's last timestamp, 9999-12-30T22:00:00Z.
+        "9999-12-30T22:00:01Z",
+        "9999-12-31T00:00:00-01:00",
+    ],
 )
 def test_timestamps_uv_refuses_are_refused(text):
     with pytest.raises(ValueError):
