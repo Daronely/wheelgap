@@ -192,6 +192,40 @@ a `-r` FILE uv reads another way (`pyproject.toml`, `pylock.toml`, a script), `-
 a `--requirements=FILE` or `-rFILE` spelling, option lines in `FILE` or the files it includes (such as an
 `--extra-index-url` of its own), or without `--system`.
 
+**PyPI mirrors.** A public mirror of all of PyPI serves PyPI's own files, so a line whose only index is one of these
+is read as if it used PyPI: its names are checked on PyPI as usual, and `--json`'s `dockerfile_notes` gets a
+`pypi-mirror` entry for the line ("installs from the PyPI mirror `HOST`; a mirror can lag PyPI, so a release
+uploaded since its last sync may be missing there, and one yanked since may still be installable"). The listed
+hosts, each with the exact HTTPS simple index path (a trailing `/` or not):
+
+| Mirror | Index URL |
+| --- | --- |
+| Alibaba Cloud | `https://mirrors.aliyun.com/pypi/simple` |
+| Tsinghua TUNA | `https://pypi.tuna.tsinghua.edu.cn/simple` |
+| USTC | `https://mirrors.ustc.edu.cn/pypi/simple` |
+| Tencent Cloud | `https://mirrors.cloud.tencent.com/pypi/simple` |
+| BFSU | `https://mirrors.bfsu.edu.cn/pypi/web/simple` |
+
+Each serves PyPI's files with the same hashes and the same `data-yanked` and `data-requires-python` marks as PyPI's
+pages; `scripts/check_pypi_mirrors.py` checks that again. Huawei Cloud (`repo.huaweicloud.com`) isn't listed: its
+pages drop the yanked marks, so pip there installs a yanked release PyPI would skip (urllib3 2.0.1 for
+`urllib3<2.0.2`). Nor are `mirror.baidu.com` (it answers 403), and `pypi.doubanio.com` and `pypi.mirrors.ustc.edu.cn`,
+which only redirect to another host.
+
+The mirror may be named by `-i URL`, `--index-url URL` or `--index-url=URL` on a `pip install` or
+`uv pip install --system` line (and by `--default-index` on a uv line), with or without `--trusted-host HOST` for a
+listed host; by an earlier `ENV PIP_INDEX_URL` (for pip, with `ENV PIP_TRUSTED_HOST` for a listed host allowed),
+`ENV UV_INDEX_URL` or `ENV UV_DEFAULT_INDEX` (for `uv pip install`); or by an `-i URL` or `--index-url` line in the
+files one `uv pip install -r FILE` reads, written exactly the same way in each (uv refuses two different index URLs
+across them, even one mirror with and without a final `/`). A `--trusted-host` line in such a file is taken and
+does nothing (uv ignores it with a warning). uv takes `UV_DEFAULT_INDEX` over a line's `-i` or `--index-url`, so a
+uv line with either after `ENV UV_DEFAULT_INDEX` is refused, PyTorch's index included; `uv sync` after
+`ENV UV_INDEX_URL` or `UV_DEFAULT_INDEX` is refused too, since uv checks the lock against the index it is given. A
+`pip install -r FILE` whose file names an index was already read against PyPI, with a note that the file's index
+option isn't read. Still refused: `http://`, a URL with credentials, a port, a query or a fragment, any other host
+or path, two index options, a mirror together with `--extra-index-url`, `-f` or `--no-index`, an `ARG` that sets
+the index, and a `pip.conf` or `uv.toml` copied into the image.
+
 **`uv pip install` flags.** `--system` (or an earlier `ENV UV_SYSTEM_PYTHON=1` or
 `=true`) is required: without it uv installs into a virtual environment. Any other flag is an error, pip's own among
 them (`--no-input`, `--disable-pip-version-check`, `--root-user-action`, `--prefer-binary`, `--no-compile`,
@@ -269,7 +303,8 @@ which files are picked, and are fine: `PIP_NO_CACHE_DIR`, `PIP_CACHE_DIR`, `PIP_
 counts as `--system` on later `uv pip install` lines. Any other name that starts with `PIP_` or `UV_`
 (`PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `PIP_NO_BINARY`, `PIP_ONLY_BINARY`, `PIP_CONSTRAINT`, `PIP_PRE`,
 `UV_INDEX…`, `UV_NO_BINARY…`, `UV_PRERELEASE`, `UV_RESOLUTION`, `UV_EXCLUDE_NEWER`, a name wheelgap has never heard
-of) is an error for the install lines after it, naming the variable and never its value. An `ARG` with no default
+of) is an error for the install lines after it, naming the variable and never its value; an `ENV PIP_INDEX_URL`,
+`UV_INDEX_URL` or `UV_DEFAULT_INDEX` set to a listed PyPI mirror is read instead (see **PyPI mirrors** above). An `ARG` with no default
 (`ARG PIP_INDEX_URL`) isn't in the build's environment unless `--build-arg` sets it, so it is read as unset, with a
 note; pass the same `--build-arg` to wheelgap if your build does, and it is then an error like any other value. A
 value that only mentions `PIP_` no longer counts.
@@ -387,7 +422,7 @@ that quotes a requirements file or a lockfile line, in every output format.
 | An install in a shell position that may not run, or may fail unnoticed: after `\|\|`, after `&&` in a chain that a `;`, `&` or new line ends (`[ "$MODE" = dev ] && pip install -r dev.txt; …`), after an `exit` or `return` on the same `RUN`, negated with `!`, in a pipeline, in the background (also `cmd &> file` under sh, where `&>` is `&` then a redirect; under `SHELL ["/bin/bash", …]` it is a redirect), inside `if`/`for`/`while`/`{ }`/`( )`/`$( )`/`sh -c`/`case`/a function | The packages it installs may never reach the image | Put the install on a plain `RUN` line of its own |
 | A project folder with other options or requirements on the line (`pip install --no-deps .`, `pip install . six`), more than one project folder, `uv pip install .`, a wheel or sdist file | Only a project folder alone on the line is read (above) | Install the project on a line of its own, or from a requirements file |
 | A URL or `NAME @ URL` | A file from a URL isn't PyPI's, and only PyPI is checked. The text isn't echoed, since a URL may hold credentials | If the package is on PyPI, pin it by name |
-| `-i` / `--index-url`, `--extra-index-url`, `-f` / `--find-links`, `--no-index`, `--trusted-host` (and uv's `--index`, `--default-index`) | The files on another index can differ from PyPI's, and only PyPI is checked. A requirements *file* with such a line is still read against PyPI alone today, a known gap that isn't copied here | Check the other index's files on the command line instead |
+| `-i` / `--index-url`, `--extra-index-url`, `-f` / `--find-links`, `--no-index`, `--trusted-host` (and uv's `--index`, `--default-index`), other than one listed PyPI mirror or PyTorch's index (above) | The files on another index can differ from PyPI's, and only PyPI is checked. A requirements *file* with such a line is still read against PyPI alone today, a known gap that isn't copied here | Check the other index's files on the command line instead |
 | Any other `pip install` flag — `--require-hashes`, `--pre`, `--only-binary`, `--user`, `--target`, `--ignore-installed`, `-e` (except for a project folder as above), combined short flags such as `-Uq`, `--requirement=FILE` — or a value pip doesn't take (`--progress-bar pretty`); on a `uv pip install` line, any flag not in the uv table above, pip's own among them, or one given twice where uv exits on it | It may change what the installer picks, or make it exit | Drop the flag if the build doesn't need it; write `--requirement=FILE` as `-r FILE` and a combined flag such as `-Uq` as `-U -q` |
 | A `uv pip install` without `--system` (or an earlier `ENV UV_SYSTEM_PYTHON=1`) | uv then installs into a virtual environment, not the image's Python | Add `--system` |
 | `pip uninstall` (other than of `pip`, `setuptools` or `wheel` themselves, also with `uv pip uninstall`)/`download`/`config`, `uv sync` in another form than `--locked` or `--frozen` (optionally `--no-dev`, `--no-install-project`, `--no-install-workspace`, `--no-install-local`, `--no-editable`, `--compile-bytecode`/`--compile`, `--reinstall`, `--refresh`, `--inexact`, `--link-mode`, `--output-format`, `--color`, `--keyring-provider`, `--no-editable-package`, `--refresh-package`, `--reinstall-package`, `-q` / `--quiet`, `-v` / `--verbose`, `--no-cache` / `-n` / `--no-cache-dir`, `--no-progress`, `--no-python-downloads` or `--system-certs`) and every other `uv` command (`uv add`, `uv pip sync`), `poetry`, `pdm`, `pipenv`, `conda`, `mamba`, `pipx`, `easy_install`, `hatch`, `pixi`, `python setup.py` | Python packages installed a way that isn't read | Install with `pip install -r` or `uv pip install --system -r`, or sync with `uv sync --locked` |
