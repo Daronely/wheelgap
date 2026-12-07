@@ -255,6 +255,19 @@ def save_gap_wheels(url: str, doc: dict) -> None:
     _save(f"gap-wheels-v1 {url}", "list", "schema-1", "document", doc)
 
 
+def load_pytorch_names(index: str, max_age: float = MAX_AGE) -> frozenset[str] | None:
+    """#958: the names the PyTorch index at `index` serves (see pytorch.py), or None for a miss. An empty list is
+    a cached listing with no names; pytorch._parse checks it again."""
+    names = _load(f"pytorch-names-v1 {index}", "list", "names", "names", max_age=max_age)
+    return frozenset(names) if isinstance(names, list) else None
+
+
+def save_pytorch_names(index: str, names: list[str]) -> None:
+    """Store the names the PyTorch index serves, once pytorch._parse has accepted the listing (a failed fetch
+    saves nothing, so it never replaces the last good list)."""
+    _save(f"pytorch-names-v1 {index}", "list", "names", "names", names)
+
+
 def load_notes(source: str, name: str) -> list | None:
     """--notes: a package's cached tracker notes (see notes.py) from `source`, or None. An empty list is a cached
     404. notes.py checks each note again."""

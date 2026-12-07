@@ -6926,6 +6926,125 @@ def test_cli_dockerfile_inputs_pytorch_index_reads_pip_flags(tmp_path, capsys, f
     assert fake_pypi == []
 
 
+def test_cli_dockerfile_inputs_pytorch_index_narrows_unknowns_to_the_names_it_serves(
+    tmp_path, capsys, fake_pypi, monkeypatch
+):
+    """#958: with the index's name listing read, a name it doesn't serve is checked on PyPI as usual; only the
+    names it serves stay `unknown`. One request per index, and none with --offline."""
+    from wheelgap import pytorch
+
+    index = "https://download.pytorch.org/whl/cpu"
+    listing = '<html><a href="torch/">torch</a><br/><a href="torchvision/">torchvision</a></html>'
+    calls = []
+
+    def fetch_text(url, max_bytes, timeout=20.0, attempts=4, deadline=None):
+        calls.append(url)
+        assert url == f"{index}/"
+        return listing
+
+    monkeypatch.setattr(pytorch.pypi, "fetch_text", fetch_text)
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nWORKDIR /app\n"
+        "RUN pip install torch torchvision nowheels==0.9 purewheel==3.1 --extra-index-url "
+        f"{index}\n",
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    rows = {row["name"]: set(row["results"].values()) for row in report["packages"]}
+    assert rows["torch"] == {"unknown"} and rows["torchvision"] == {"unknown"}
+    assert rows["nowheels"] == {"source"} and rows["purewheel"] == {"wheel"}  # checked on PyPI, not unknown
+    assert f"{path}:3" in err  # the line is still named for the unknowns
+    assert calls == [f"{index}/"]  # one request for the whole line
+    assert fake_pypi == ["https://pypi.org/pypi/nowheels/0.9/json", "https://pypi.org/pypi/purewheel/3.1/json"]
+
+
+def test_cli_dockerfile_inputs_pytorch_index_listing_unreadable_leaves_everything_unknown(
+    tmp_path, capsys, fake_pypi, monkeypatch
+):
+    """#958: a listing that can't be read (offline, unreachable, not HTML anchors) must not turn unknowns into
+    "fine": every name on the line stays `unknown`, as before."""
+    from wheelgap import pytorch
+
+    index = "https://download.pytorch.org/whl/cu126"
+    calls = []
+
+    def fetch_text(url, max_bytes, timeout=20.0, attempts=4, deadline=None):
+        calls.append(url)
+        raise OSError("no route to the index")
+
+    monkeypatch.setattr(pytorch.pypi, "fetch_text", fetch_text)
+    path = _context(
+        tmp_path,
+        f"FROM python:3.12\nRUN pip install torch purewheel==3.1 --extra-index-url {index}\n",
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    rows = {row["name"]: set(row["results"].values()) for row in report["packages"]}
+    assert rows == {"torch": {"unknown"}, "purewheel": {"unknown"}}  # nothing marked fine by a failed listing
+    assert calls == [f"{index}/"]
+    assert fake_pypi == []
+
+    # --offline sends no request at all and leaves the same unknowns.
+    calls.clear()
+    path = _context(
+        tmp_path,
+        f"FROM python:3.12\nRUN pip install torch purewheel==3.1 --extra-index-url {index}\n",
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json", "--offline"]) == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    rows = {row["name"]: set(row["results"].values()) for row in report["packages"]}
+    assert rows == {"torch": {"unknown"}, "purewheel": {"unknown"}}
+    assert calls == []
+
+
+def test_cli_dockerfile_inputs_pytorch_index_narrows_a_requirements_file_too(
+    tmp_path, capsys, fake_pypi, monkeypatch, lookup_cache
+):
+    """#958: the names a -r file on the PyTorch line names get the same narrowing, and the listing is cached, so
+    a second run sends no request (and a stale one is asked for again)."""
+    import time as _time
+
+    from wheelgap import cache, pytorch
+
+    index = "https://download.pytorch.org/whl/cpu"
+    listing = '<a href="torch/">torch</a>'
+    calls = []
+
+    def fetch_text(url, max_bytes, timeout=20.0, attempts=4, deadline=None):
+        calls.append(url)
+        return listing
+
+    monkeypatch.setattr(pytorch.pypi, "fetch_text", fetch_text)
+    folder = tmp_path / "runs"
+    folder.mkdir()
+
+    def run(count: int) -> dict:
+        path = _context(
+            folder / f"run{count}",
+            "FROM python:3.12\nWORKDIR /app\nCOPY requirements.txt .\n"
+            f"RUN pip install -r requirements.txt --extra-index-url {index}\n",
+        )
+        (folder / f"run{count}" / "requirements.txt").write_text("torch==2.9.1\nnowheels==0.9\n", encoding="utf-8")
+        assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 1
+        out, err = capsys.readouterr()
+        return {row["name"]: set(row["results"].values()) for row in json.loads(out)["packages"]}
+
+    rows = run(1)
+    assert rows["torch"] == {"unknown"} and rows["nowheels"] == {"source"}
+    assert calls == [f"{index}/"]
+    rows = run(2)
+    assert rows["torch"] == {"unknown"} and rows["nowheels"] == {"source"}
+    assert calls == [f"{index}/"]  # the disk cache answered: no second request
+    monkeypatch.setattr(cache, "_now", lambda: _time.time() + 2 * cache.MAX_AGE)  # the listing went stale
+    rows = run(3)
+    assert rows["torch"] == {"unknown"} and rows["nowheels"] == {"source"}
+    assert calls == [f"{index}/", f"{index}/"]  # asked again once stale
+
+
 @pytest.mark.parametrize(
     "tail",
     [

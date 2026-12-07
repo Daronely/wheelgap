@@ -3092,6 +3092,8 @@ class InputsReport:
     # For names this run can't check: the original foreign-index line, by canonical name in each input.
     pytorch_named: dict[int, dict[str, int]] = field(default_factory=dict)
     pytorch_files: dict[Path, dict[str, int]] = field(default_factory=dict)
+    # Each PyTorch line's index URL (line -> url, e.g. .../whl/cpu), for #958's name listing.
+    pytorch_urls: dict[int, str] = field(default_factory=dict)
     projects: set[Path] = field(default_factory=set)  # files read as metadata, not as -r files
 
     def passed(self, kind: str, number: int) -> None:
@@ -3141,6 +3143,8 @@ class _Install:
     python_env: dict[str, list[str] | None] = field(default_factory=dict)
     writes: int = 0  # how many of the reader's folder_writes come before it
     pytorch: bool = False  # the explicit requirements on the exact approved index form, with no lookup
+    # The index URL of the PyTorch line (https://download.pytorch.org/whl/cpu, ...), for #958's name listing.
+    pytorch_url: str | None = None
 
 
 def _up_the_tree(folder: str) -> Iterable[str]:
@@ -3700,7 +3704,7 @@ class _RunReader:
             # `3< FILE` opens another file descriptor (its operator is "3<"), not the input.
             stdin = command.before == "|" or any(op in ("<", "<<<", "<>", "<&") for op, _ in command.redirects)
             if pytorch is not None:
-                is_uv, pytorch_files, pytorch_names, uv_flags, no_deps = pytorch
+                is_uv, pytorch_files, pytorch_names, uv_flags, no_deps, pytorch_url = pytorch
                 if is_uv:
                     if self.path is not None:
                         self._python("python", "python", cwd, "uv pip install", stop)
@@ -3718,6 +3722,7 @@ class _RunReader:
                                 no_deps=no_deps,
                                 pytorch=True,
                                 uv_flags=uv_flags,
+                                pytorch_url=pytorch_url,
                             ),
                         ),
                         None,
@@ -3725,7 +3730,20 @@ class _RunReader:
                 else:
                     self._python("pip", "pip", cwd, "pip install", stop)
                     kind, detail = self._into(
-                        ("install", _Install(False, pytorch_files, [], False, pytorch_names, None, None, pytorch=True)),
+                        (
+                            "install",
+                            _Install(
+                                False,
+                                pytorch_files,
+                                [],
+                                False,
+                                pytorch_names,
+                                None,
+                                None,
+                                pytorch=True,
+                                pytorch_url=pytorch_url,
+                            ),
+                        ),
                         self._environment("pip", cwd),
                     )
             else:
@@ -4616,9 +4634,9 @@ def _install_index_option(words: list[str], uv: bool) -> str | None:
 
 def _pytorch_requirements(
     args: str, *, uv_system: bool = False
-) -> tuple[bool, list[str], list[str], tuple[str, ...], bool] | None:
+) -> tuple[bool, list[str], list[str], tuple[str, ...], bool, str] | None:
     """The narrow exception is one literal, shell-form RUN pip install or uv pip install (NAME... or -r FILE) with
-    a single PyTorch index option."""
+    a single PyTorch index option. The last value is the index URL, for #958's name listing."""
     words = re.split(r"[ \t]+", args.strip(" \t"))
     is_uv = False
     i = 2
@@ -4635,6 +4653,7 @@ def _pytorch_requirements(
         return None
     names: list[str] = []
     has_index = False
+    index_url = ""
     other: list[str] = []
     while i < len(words):
         if not is_uv and (skip := _read_flag_words(words, i)):
@@ -4650,6 +4669,7 @@ def _pytorch_requirements(
             if has_index or not _PYTORCH_URL.fullmatch(url):
                 return None
             has_index = True
+            index_url = url
         else:
             other.append(word)
             if word in (("-r", "--requirement", "--requirements") if is_uv else ("-r", "--requirement")) and i < len(
@@ -4705,7 +4725,7 @@ def _pytorch_requirements(
             names.append(word)
         else:
             return None
-    return (is_uv, files, names, uv_flags, no_deps) if (names or files) else None
+    return (is_uv, files, names, uv_flags, no_deps, index_url) if (names or files) else None
 
 
 def _command_line_requirement(number: int, tool: str, text: str) -> str:
@@ -5723,6 +5743,8 @@ def _dockerfile_requirements(
                     "--dockerfile-inputs: only a requirements file is"
                 )
             report.pytorch_lines.append(number)
+            if install.pytorch_url:
+                report.pytorch_urls[number] = install.pytorch_url
             current = pytorch_installs.setdefault(install.env, {})
             for name in install.names:
                 current[requirement_to_package(name, "").key] = number

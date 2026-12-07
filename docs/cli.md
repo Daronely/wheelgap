@@ -178,7 +178,11 @@ or without names) accepts, after `install`, the pip flags above that are taken a
 `--extra-index-url` on the exact HTTPS host `download.pytorch.org`. For example,
 `RUN pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu` lists `torch` as
 `unknown`, with its Dockerfile line. On a `-r FILE` line, every package in `FILE` and in the files it includes is
-`unknown` the same way. Wheelgap sends none of the names on that line to either index: even with
+`unknown` the same way. The names on the line are narrowed to the ones the PyTorch index serves: its root listing
+is read once per index URL and cached on disk for a day, and a name the index does not serve is checked on PyPI as
+usual, so a 60-line requirements file with one `torch` line keeps its 59 answers. The listing only ever narrows the
+unknowns, never marks anything fine; `--offline` sends no request, and a listing that can't be read leaves every name
+on the line `unknown`. Wheelgap sends none of the names on that line to either index: even with
 `--extra-index-url`, pip or uv might choose a file from that host. A later requirement for the same name in the same
 Python environment is also `unknown` because the installer may keep the installed version. A requirements file used both
 before and after that install is only reported once, with that name marked `unknown` and the reason pointing to

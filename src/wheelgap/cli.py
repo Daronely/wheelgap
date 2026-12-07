@@ -20,7 +20,7 @@ from packaging.markers import InvalidMarker, Marker
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
-from . import __version__, cache, condaforge, fix, gapwheels, lockdown, origin, piwheels
+from . import __version__, cache, condaforge, fix, gapwheels, lockdown, origin, piwheels, pytorch
 from . import cutoff as upload_cutoffs
 from . import notes as tracker
 from . import suggest as release_suggest
@@ -1899,11 +1899,31 @@ def refuse_pyodide_url(spec: str, how: str = "--offline") -> None:
         raise PyodideLockError(f"{how}: {spec} would be downloaded; save it and pass its path, or {undo_offline(how)}")
 
 
-def mark_pytorch_packages(source: Source, dockerfile: str, lines: dict[str, int]) -> None:
-    """Leave unknown rows out of both normal lookups and rechecks of locked files."""
+def mark_pytorch_packages(
+    source: Source,
+    dockerfile: str,
+    lines: dict[str, int],
+    *,
+    urls: dict[int, str] | None = None,
+    offline: bool = False,
+) -> None:
+    """Leave unknown rows out of both normal lookups and rechecks of locked files. `urls` (#958) maps each line
+    to its PyTorch index URL: one request per index (cached, skipped with --offline) reads the names the index
+    serves, and a name it doesn't serve is checked on PyPI as usual instead of staying unknown. A listing that
+    can't be read leaves every name on the line unknown, as before."""
+    served: dict[int, dict[str, bool] | None] = {}
+    for pkg in source.packages:
+        if pkg.skip or (line := lines.get(pkg.key)) is None or line in served:
+            continue
+        if urls and (url := urls.get(line)):
+            served[line] = pytorch.served(
+                url, [p.name for p in source.packages if lines.get(p.key) == line], offline=offline
+            )
     for pkg in source.packages:
         if pkg.skip or (line := lines.get(pkg.key)) is None:
             continue
+        if (s := served.get(line)) is not None and not s.get(pkg.name, True):
+            continue  # pip takes this one from PyPI only: check it there
         pkg.error = f"{dockerfile}:{line}: this package may come from {PYTORCH_INDEX}, an index wheelgap doesn't read"
         pkg.files = None
         pkg.registry = None
@@ -2906,7 +2926,13 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 )
                 for source in sources:
                     if source.path is not None and (pytorch := inputs_report.pytorch_files.get(source.path)):
-                        mark_pytorch_packages(source, args.dockerfile, pytorch)
+                        mark_pytorch_packages(
+                            source,
+                            args.dockerfile,
+                            pytorch,
+                            urls=inputs_report.pytorch_urls,
+                            offline=offline,
+                        )
                 for (named_line, named_texts, by_uv), line_files in zip(
                     inputs_report.named, inputs_report.named_files, strict=True
                 ):
@@ -2919,7 +2945,13 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                             named.packages.append(requirement_to_package(text, named.label))
                             named.specs.append(text)
                     if pytorch := inputs_report.pytorch_named.get(named_line):
-                        mark_pytorch_packages(named, args.dockerfile, pytorch)
+                        mark_pytorch_packages(
+                            named,
+                            args.dockerfile,
+                            pytorch,
+                            urls=inputs_report.pytorch_urls,
+                            offline=offline,
+                        )
                     sources.append(named)
                     if by_uv:
                         uv_named.add(id(named))
