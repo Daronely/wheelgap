@@ -178,8 +178,14 @@ or without names) accepts, after `install`, the pip flags above that are taken a
 `--extra-index-url` on the exact HTTPS host `download.pytorch.org`. For example,
 `RUN pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu` lists `torch` as
 `unknown`, with its Dockerfile line. On a `-r FILE` line, every package in `FILE` and in the files it includes is
-`unknown` the same way. Wheelgap sends none of the names on that line to either index: even with
-`--extra-index-url`, pip or uv might choose a file from that host. A later requirement for the same name in the same
+`unknown` the same way. With `--extra-index-url`, the names on the line are narrowed to the ones the PyTorch index
+serves, since pip and uv take any other name from PyPI: the index's root listing (one request per index URL, which
+names no package, cached on disk for a day unless `--online` or `--no-cache` is given) says which names it serves, and
+a name it does not serve is checked on PyPI as usual, so a 60-line requirements file with one `torch` line keeps its
+59 answers. The listing only ever narrows the unknowns, never marks anything fine. With `--index-url`, pip and uv look
+at PyTorch's index alone, so every name on the line stays `unknown`; so does every name when the listing can't be read
+or with `--offline` (which sends no request), with a note saying so. A name the PyTorch index serves is never sent to
+either index: pip or uv might choose a file from that host. A later requirement for the same name in the same
 Python environment is also `unknown` because the installer may keep the installed version. A requirements file used both
 before and after that install is only reported once, with that name marked `unknown` and the reason pointing to
 the index line. Ordinary names on other lines are still checked. This is not a complete build check: the text report
@@ -845,6 +851,11 @@ distro packages to install to build a gap with no fix on a Linux target (`apk ad
 `apt-get update && apt-get install -y build-essential` on Debian or Ubuntu, `dnf install -y gcc gcc-c++ make` on RHEL
 or Amazon Linux, read from a glibc 2.28 or 2.34 floor, adding `gfortran` or `gcc-gfortran`, with the C compiler's packages, when Fortran is required);
 only those gaps' sdists are read then.
+When the sdist it read has no compiled-language files and builds with a plain backend, the table marks its `source`
+cells `source*` (with a footnote under the table, in `--markdown` too), the summary says how many of the packages that
+build from source have none (`3 will build from source (2 of them with no compiled-language files in the sdist)`, or
+`at least 2 of them ...; 1 with no answer` when some sdists weren't read or gave no answer), and
+`--json --explain` gives `no_compiled_files`. A package whose sdist wasn't read is never marked.
 It downloads sdists, so it's
 opt-in, and only for packages that pass [the PyPI-origin rule](how-it-works.md#pypi-origin); it's off with `--offline`,
 `--index-url`, `WHEELGAP_INDEX_URL` or a pip or uv index setting in the environment. `build-info = true` in
