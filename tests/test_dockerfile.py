@@ -3640,6 +3640,10 @@ _NO_DEPS = (
     '[build-system]\nrequires = ["setuptools<69"]\nbuild-backend = "setuptools.build_meta"\n\n'
     '[project]\nname = "a"\nversion = "1"\n'
 )
+_SETUPTOOLS_PROJECT = (
+    '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n\n'
+    '[project]\nname = "a"\nversion = "1"\ndependencies = ["purewheel>=3"]\n'
+)
 _HATCH_PROJECT = _PDM_PROJECT.replace('"pdm-backend"', '"hatchling"').replace("pdm.backend", "hatchling.build")
 _CORE = '[project]\nname = "core"\nversion = "1"\ndependencies = ["purewheel>=3"]\n'
 _API = '[project]\nname = "api"\nversion = "1"\ndependencies = ["core>=1", "six"]\n'
@@ -3717,22 +3721,72 @@ _API = '[project]\nname = "api"\nversion = "1"\ndependencies = ["core>=1", "six"
             {"pyproject.toml": _HATCH_PROJECT + "[tool.hatch.build.hooks.vcs]\n[tool.hatch.build.hooks.custom]\n"},
             r":4: pip install \.: hatchling runs the build hooks in \[tool\.hatch\.build\]",
         ),
-        # #988: [project] without a dependencies key, and a setup.py or setup.cfg setuptools up to 68.2 reads.
+        # #988: [project] without a dependencies key, and a setup.py or setup.cfg a setuptools between 61 and
+        # 69.4 (the newest [build-system] requires allows) may read.
         (
             "COPY . .\nRUN pip install .\n",
             {"pyproject.toml": _NO_DEPS, "setup.py": "from setuptools import setup\nsetup(install_requires=['six'])\n"},
-            r":4: pip install \.: \[project\] names no dependencies, and setuptools up to 68\.2 installs the "
-            r"install_requires of a setup\.py .* the COPY on line 3 puts setup\.py in /app",
+            r":4: pip install \.: \[project\] names no dependencies, and the setuptools \[build-system\] requires "
+            r"allows may install the install_requires of a setup\.py "
+            r".* the COPY on line 3 puts setup\.py in /app",
         ),
         (
             "COPY . .\nRUN pip install -e ./sub\n",
-            {"sub/pyproject.toml": _NO_DEPS.replace("[build-system]", "[x]"), "sub/setup.cfg": "[options]\n"},
-            r":4: .*setup\.cfg beside pyproject\.toml instead, and the COPY on line 3 puts setup\.cfg in /app/sub",
+            {"sub/pyproject.toml": _NO_DEPS, "sub/setup.cfg": "[options]\n"},
+            r":4: .*setup\.cfg beside pyproject\.toml instead \(setuptools 61 to 68\.2 do.*"
+            r"puts setup\.cfg in /app/sub",
         ),
         (
             "COPY pyproject.toml ./\nRUN touch setup.py\nRUN pip install .\n",
             {"pyproject.toml": _NO_DEPS},
             r":5: .*names no dependencies.*line 4 may put setup\.py in /app",
+        ),
+        # The newest setuptools requires allows is older than 61, which doesn't read [project] at all: the
+        # built project gets a setup.py's or setup.cfg's install_requires, or none, whatever [project] names.
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _SETUPTOOLS_PROJECT.replace('"setuptools"', '"setuptools<61"')},
+            r":4: .*requires lets pip build with a setuptools older than 61, which doesn't read \[project\]",
+        ),
+        (
+            "COPY . .\nRUN pip install .\n",
+            {
+                "pyproject.toml": _NO_DEPS.replace('"setuptools<69"', '"setuptools==59.6.0"'),
+                "setup.py": "from setuptools import setup\n",
+            },
+            r":4: .*older than 61, which doesn't read \[project\]",
+        ),
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _SETUPTOOLS_PROJECT.replace('"setuptools"', '"setuptools~=59.6"')},
+            r":4: .*older than 61, which doesn't read \[project\]",
+        ),
+        # setuptools by URL or marker: the version pip builds with isn't known.
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _SETUPTOOLS_PROJECT.replace('"setuptools"', '"setuptools @ file:///wheels"')},
+            r":4: .*requires asks for setuptools by URL or environment marker",
+        ),
+        # A package in [build-system] requires beside setuptools and wheel, with a setup.py or setup.cfg in the
+        # image: its setuptools.finalize_distribution_options entry points may change the dependencies.
+        (
+            "COPY . .\nRUN pip install .\n",
+            {
+                "pyproject.toml": _SETUPTOOLS_PROJECT.replace(
+                    '"setuptools"', '"setuptools", "setuptools-scm[toml]>=8"'
+                ),
+                "setup.py": "from setuptools import setup\nsetup()\n",
+            },
+            r":4: .*requires setuptools-scm\[toml\]>=8 beside setuptools, which may register "
+            r"setuptools\.finalize_distribution_options entry points",
+        ),
+        (
+            "COPY . .\nRUN pip install .\n",
+            {
+                "pyproject.toml": _NO_DEPS.replace('"setuptools<69"', '"setuptools", "wheel", "numpy"'),
+                "setup.cfg": "[options]\n",
+            },
+            r":4: .*requires numpy beside setuptools.*the COPY on line 3 puts setup\.cfg in /app",
         ),
         # An editable install whose backend adds editables to its dependencies.
         (
@@ -3818,6 +3872,52 @@ def test_dockerfile_inputs_local_project_refuses(tmp_path, body, files, error):
         # A setup.py beside a [project] that names its dependencies, or whose backend isn't setuptools.
         ("pip install .", _LOCAL_PROJECT, {"setup.py": "from setuptools import setup\nsetup()\n"}),
         ("pip install .", _HATCH_PROJECT.replace("dependencies", "#"), {"setup.cfg": "[options]\n"}),
+        # #988: [project] names its dependencies, and the setuptools [build-system] requires allows is 61 or
+        # newer, so it reads [project] over any setup.py or setup.cfg beside it.
+        ("pip install .", _SETUPTOOLS_PROJECT, {"setup.py": "from setuptools import setup\nsetup()\n"}),
+        (
+            "pip install .",
+            _SETUPTOOLS_PROJECT.replace('"setuptools"', '"setuptools>=61"'),
+            {"setup.py": "from setuptools import setup\nsetup()\n"},
+        ),
+        (
+            "pip install .",
+            _SETUPTOOLS_PROJECT.replace('"setuptools"', '"setuptools==61.0.0"'),
+            {"setup.cfg": "[metadata]\n"},
+        ),
+        # [project] names no dependencies, and the setuptools requires allows is 69.5 or newer, which ignores a
+        # setup.py's or setup.cfg's install_requires.
+        (
+            "pip install .",
+            _NO_DEPS.replace('"setuptools<69"', '"setuptools>=69.5"'),
+            {"setup.py": "from setuptools import setup\nsetup(install_requires=['six'])\n"},
+        ),
+        (
+            "pip install .",
+            _NO_DEPS.replace('"setuptools<69"', '"setuptools", "wheel"'),
+            {"setup.cfg": "[options]\n"},
+        ),
+        # No [build-system] at all: pip's default requires installs the latest setuptools, which ignores a
+        # setup.py's or setup.cfg's install_requires even when [project] names no dependencies.
+        (
+            "pip install .",
+            _NO_DEPS.replace(
+                '[build-system]\nrequires = ["setuptools<69"]\nbuild-backend = "setuptools.build_meta"\n\n', ""
+            ),
+            {"setup.cfg": "[options]\n"},
+        ),
+        # A package beside setuptools in requires, but no setup.py or setup.cfg in the image its entry points
+        # could read.
+        (
+            "pip install .",
+            _SETUPTOOLS_PROJECT.replace('"setuptools"', '"setuptools", "setuptools-scm[toml]>=8"'),
+            {},
+        ),
+        (
+            "pip install -e .",
+            _SETUPTOOLS_PROJECT.replace('"setuptools"', '"setuptools>=70, <1000"'),
+            {},
+        ),
     ],
 )
 @pytest.mark.parametrize("workdir", ["/app", "/usr/src/app"])  # the python image's README uses /usr/src/app
