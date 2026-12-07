@@ -1616,6 +1616,10 @@ _IMAGE_FOLDERS = frozenset(
 )
 
 
+# The folder the official python image's README puts an app in (`WORKDIR /usr/src/app`). The image doesn't ship it:
+# its Dockerfiles (docker-library/python, 3.13 trixie, slim-trixie and alpine3.24, checked 2026-12-07) only use
+# /usr/src/python to build Python and remove it, and the Debian and Alpine bases put nothing in /usr/src.
+_OFFICIAL_APP_FOLDER = "/usr/src/app"
 # What `/` of an official python image holds (Debian's and Alpine's root folders, with every arch's lib folders):
 # the names an unquoted glob run there can match. A superset only makes more globs stop.
 _OFFICIAL_ROOT = (
@@ -5355,7 +5359,11 @@ def _dockerfile_requirements(
             return "the folder it runs in isn't known", None
         if not image_read:
             return f"the image may have files in {folder}", None
-        if (folder != "/" or not official) and (folder == "/" or folder.split("/")[1] in _IMAGE_FOLDERS):
+        if (
+            (folder != "/" or not official)
+            and (folder == "/" or folder.split("/")[1] in _IMAGE_FOLDERS)
+            and not (official and (folder + "/").startswith(_OFFICIAL_APP_FOLDER + "/"))
+        ):
             return f"{folder} is a folder of the image, which may hold files", None
         if copy := next((c for c in copies if c.foreign is not None and _within(c.dest, {folder})), None):
             return f"the COPY --from={copy.foreign} on line {copy.line} may put files in {folder}", None
@@ -5733,6 +5741,19 @@ def _dockerfile_requirements(
 
         build_system = table(data, "build-system") or {}
         backend = build_system.get("build-backend")
+        project = table(data, "project") or {}
+        if (backend is None or (isinstance(backend, str) and backend.split(".")[0] == "setuptools")) and (
+            "dependencies" not in project
+        ):
+            # setuptools up to 68.2 installs the install_requires of a setup.py or setup.cfg when [project] has no
+            # dependencies key (warning only that it would be ignored later); 69.0 fails, and 69.5 and later ignore
+            # it. pip builds with whatever setuptools [build-system] requires allows (#988).
+            for setup_file in ("setup.py", "setup.cfg"):
+                if held := folder_may_hold(folder, setup_file, install):
+                    return (
+                        f"[project] names no dependencies, and setuptools up to 68.2 installs the install_requires "
+                        f"of a {setup_file} beside pyproject.toml instead, and {held[0]}"
+                    )
         if not isinstance(backend, str):
             return None
         if backend.split(".")[0] == "pdm":
@@ -5773,7 +5794,9 @@ def _dockerfile_requirements(
             wheel = table(build, "targets", "wheel")
             if build is None or wheel is None:
                 return "its [tool.hatch.build] isn't a table"
-            if "hooks" in build or "hooks" in wheel:
+            # hatch-vcs's `vcs` build hook only writes a version file; any other hook may add dependencies.
+            hooks = [table(level, "hooks") for level in (build, wheel) if "hooks" in level]
+            if any(level is None or set(level) - {"vcs"} for level in hooks):
                 return "hatchling runs the build hooks in [tool.hatch.build], which may add dependencies"
             if held := folder_may_hold(folder, "hatch.toml", install):
                 return f"hatchling reads a hatch.toml beside pyproject.toml, which may set build hooks, and {held[0]}"

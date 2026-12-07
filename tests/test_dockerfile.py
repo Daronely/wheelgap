@@ -3636,6 +3636,10 @@ version = "1"
 dependencies = ["purewheel>=3"]
 
 """
+_NO_DEPS = (
+    '[build-system]\nrequires = ["setuptools<69"]\nbuild-backend = "setuptools.build_meta"\n\n'
+    '[project]\nname = "a"\nversion = "1"\n'
+)
 _HATCH_PROJECT = _PDM_PROJECT.replace('"pdm-backend"', '"hatchling"').replace("pdm.backend", "hatchling.build")
 _CORE = '[project]\nname = "core"\nversion = "1"\ndependencies = ["purewheel>=3"]\n'
 _API = '[project]\nname = "api"\nversion = "1"\ndependencies = ["core>=1", "six"]\n'
@@ -3700,13 +3704,35 @@ _API = '[project]\nname = "api"\nversion = "1"\ndependencies = ["core>=1", "six"
         ),
         (
             "COPY . .\nRUN pip install -e .\n",
-            {"pyproject.toml": _HATCH_PROJECT + "[tool.hatch.build.targets.wheel.hooks.vcs]\n"},
+            {"pyproject.toml": _HATCH_PROJECT + "[tool.hatch.build.targets.wheel.hooks.custom]\n"},
             r":4: pip install -e \.: hatchling runs the build hooks",
         ),
         (
             "COPY . .\nRUN pip install .\n",
             {"pyproject.toml": _HATCH_PROJECT, "hatch.toml": "[build.hooks.custom]\n"},
             r":4: pip install \.: hatchling reads a hatch\.toml .* the COPY on line 3 puts hatch\.toml in /app",
+        ),
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _HATCH_PROJECT + "[tool.hatch.build.hooks.vcs]\n[tool.hatch.build.hooks.custom]\n"},
+            r":4: pip install \.: hatchling runs the build hooks in \[tool\.hatch\.build\]",
+        ),
+        # #988: [project] without a dependencies key, and a setup.py or setup.cfg setuptools up to 68.2 reads.
+        (
+            "COPY . .\nRUN pip install .\n",
+            {"pyproject.toml": _NO_DEPS, "setup.py": "from setuptools import setup\nsetup(install_requires=['six'])\n"},
+            r":4: pip install \.: \[project\] names no dependencies, and setuptools up to 68\.2 installs the "
+            r"install_requires of a setup\.py .* the COPY on line 3 puts setup\.py in /app",
+        ),
+        (
+            "COPY . .\nRUN pip install -e ./sub\n",
+            {"sub/pyproject.toml": _NO_DEPS.replace("[build-system]", "[x]"), "sub/setup.cfg": "[options]\n"},
+            r":4: .*setup\.cfg beside pyproject\.toml instead, and the COPY on line 3 puts setup\.cfg in /app/sub",
+        ),
+        (
+            "COPY pyproject.toml ./\nRUN touch setup.py\nRUN pip install .\n",
+            {"pyproject.toml": _NO_DEPS},
+            r":5: .*names no dependencies.*line 4 may put setup\.py in /app",
         ),
         # An editable install whose backend adds editables to its dependencies.
         (
@@ -3778,20 +3804,52 @@ def test_dockerfile_inputs_local_project_refuses(tmp_path, body, files, error):
 
 
 @pytest.mark.parametrize(
-    ("run", "pyproject"),
+    ("run", "pyproject", "files"),
     [
         # No pdm_build.py anywhere the image may hold one, no hooks: the backend builds what [project] says.
-        ("pip install .", _PDM_PROJECT),
-        ("pip install -e .", _HATCH_PROJECT),
+        ("pip install .", _PDM_PROJECT, {}),
+        ("pip install -e .", _HATCH_PROJECT, {}),
         # The editables settings only change an editable install.
-        ("pip install .", _PDM_PROJECT + '[tool.pdm.build]\neditable-backend = "editables"\n'),
-        ("pip install .", _HATCH_PROJECT + "[tool.hatch.build]\ndev-mode-exact = true\n"),
+        ("pip install .", _PDM_PROJECT + '[tool.pdm.build]\neditable-backend = "editables"\n', {}),
+        ("pip install .", _HATCH_PROJECT + "[tool.hatch.build]\ndev-mode-exact = true\n", {}),
+        # hatch-vcs's build hook only writes a version file.
+        ("pip install -e .", _HATCH_PROJECT + '[tool.hatch.build.hooks.vcs]\nversion-file = "_version.py"\n', {}),
+        ("pip install .", _HATCH_PROJECT + "[tool.hatch.build.targets.wheel.hooks.vcs]\n", {}),
+        # A setup.py beside a [project] that names its dependencies, or whose backend isn't setuptools.
+        ("pip install .", _LOCAL_PROJECT, {"setup.py": "from setuptools import setup\nsetup()\n"}),
+        ("pip install .", _HATCH_PROJECT.replace("dependencies", "#"), {"setup.cfg": "[options]\n"}),
     ],
 )
-def test_dockerfile_inputs_local_project_reads_backends_without_hooks(tmp_path, run, pyproject):
-    dockerfile = _context(tmp_path, f"FROM python:3.13-slim\nWORKDIR /app\nCOPY . .\nRUN {run}\n", [])
+@pytest.mark.parametrize("workdir", ["/app", "/usr/src/app"])  # the python image's README uses /usr/src/app
+def test_dockerfile_inputs_local_project_reads_backends_without_hooks(tmp_path, run, pyproject, files, workdir):
+    dockerfile = _context(tmp_path, f"FROM python:3.13-slim\nWORKDIR {workdir}\nCOPY . .\nRUN {run}\n", [])
     (tmp_path / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    for name, contents in files.items():
+        (tmp_path / name).write_text(contents, encoding="utf-8")
     assert dockerfile_requirements(dockerfile) == [(4, tmp_path / "pyproject.toml")]
+
+
+@pytest.mark.parametrize(
+    ("base", "error"),
+    [
+        # Outside the official python image, /usr/src/app may hold the image's own files, pdm_build.py among them.
+        ("debian:trixie-slim", r":5: .*pdm_build\.py .*, and the image may have files in /usr/src/app"),
+        # On it, only what the Dockerfile puts there.
+        (
+            "python:3.13-slim\nRUN touch /usr/src/app/pdm_build.py",
+            r":6: .*line 2 may put pdm_build\.py in /usr/src/app",
+        ),
+    ],
+)
+def test_dockerfile_inputs_local_project_usr_src_app_elsewhere(tmp_path, base, error):
+    dockerfile = _context(
+        tmp_path,
+        f"FROM {base}\nRUN apt-get install -y python3-pip\nWORKDIR /usr/src/app\nCOPY . .\nRUN pip install .\n",
+        [],
+    )
+    (tmp_path / "pyproject.toml").write_text(_PDM_PROJECT, encoding="utf-8")
+    with pytest.raises(DockerfileError, match=error):
+        dockerfile_requirements(dockerfile, pythons=["3.13"])
 
 
 def test_dockerfile_inputs_local_project_reads_subfolders_from_their_copies(tmp_path):
@@ -8896,7 +8954,8 @@ def test_cli_dockerfile_inputs_warnings_cant_be_missed(tmp_path, capsys, fake_py
         ("", [], "pip install us[r]", ":2: us\\[r\\] is a glob .* and the image puts usr in /"),  # g30
         ("COPY sixa /\n", ["sixa"], "pip install six[a]", "the COPY on line 2 puts sixa in /"),
         ("", [], "mkdir sixa && pip install six[a]", "line 2 may put sixa in /"),  # g28
-        ("WORKDIR /usr/src/app\n", [], "pip install six[a]", "/usr/src/app is a folder of the image"),
+        ("WORKDIR /usr/local/app\n", [], "pip install six[a]", "/usr/local/app is a folder of the image"),
+        ("WORKDIR /usr/src\n", [], "pip install six[a]", "/usr/src is a folder of the image"),
         ("WORKDIR /\n", [], "pip install li[b]", "the image puts lib in /"),
         # Paths with brackets are a project folder or an editable install, not a glob to wheelgap.
         # A project path with extras is a glob too, for names beside the folder it names: ./x[dev] matches ./xd.
@@ -8904,7 +8963,7 @@ def test_cli_dockerfile_inputs_warnings_cant_be_missed(tmp_path, capsys, fake_py
         ("WORKDIR /app\nCOPY . .\n", ["sub/xe"], "pip install -e sub/x[dev]", "puts xe in /app/sub"),
         ("WORKDIR /app\nCOPY . .\n", [".v"], "pip install .[dev]", ":4: \\.\\[dev\\] is a glob .* puts \\.v in /app"),
         ("WORKDIR /app\n", [], "mkdir .d && pip install -e .[dev]", "line 3 may put \\.d in /app"),
-        ("WORKDIR /usr/src/app\n", [], "pip install .[dev]", "/usr/src/app is a folder of the image"),
+        ("WORKDIR /usr/local/app\n", [], "pip install .[dev]", "/usr/local/app is a folder of the image"),
         # Shells differ on whether .[a.b] matches `..`.
         (
             "WORKDIR /app\nCOPY . .\n",
@@ -8934,6 +8993,8 @@ def test_dockerfile_requirements_name_globs_and_paths(tmp_path, head, files, run
         # No file in the folder matches: the word is the requirement it spells.
         ("WORKDIR /app\nCOPY requirements.txt .\n", "pip install six[a]", ["six[a]"]),
         ("WORKDIR /app\nCOPY . .\n", "pip install uvicorn[standard]", ["uvicorn[standard]"]),
+        # The python image's README folder, which the image doesn't ship: only what the Dockerfile puts there.
+        ("WORKDIR /usr/src/app\nCOPY . .\n", "pip install six[a]", ["six[a]"]),
         ("WORKDIR /app\n", "pip install 'six[a]'", ["six[a]"]),  # quoted: never a glob
         ("WORKDIR /app\nRUN mkdir -p /data/sixa\n", "pip install six[a]", ["six[a]"]),
         ("WORKDIR /app\nRUN mkdir data\n", "pip install six[a]", ["six[a]"]),
