@@ -279,6 +279,20 @@ def save_lab(source: str, name: str, builds: list[dict]) -> None:
     _save(source, name, "build-lab-v1", "builds", builds)
 
 
+def load_tracker_pages() -> frozenset[str] | None:
+    """--notes' tracker page links: the cached names that have a page on the tracker site (notes.page_names), or None
+    for a miss. The list names no package, so an empty set is a valid answer: it is cached like any other."""
+    pages = _load("tracker-pages-v1", "packages.json", "pages", "names")
+    if isinstance(pages, list) and all(isinstance(n, str) for n in pages):
+        return frozenset(pages)
+    return None
+
+
+def save_tracker_pages(pages: frozenset[str]) -> None:
+    """Store the names that have a page on the tracker site, as notes.page_names checked them."""
+    _save("tracker-pages-v1", "packages.json", "pages", "names", sorted(pages))
+
+
 def _metadata_key(index: str) -> str:
     return f"metadata-v1 {index}"
 

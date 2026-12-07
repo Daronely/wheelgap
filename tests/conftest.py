@@ -344,7 +344,9 @@ class FakeTracker:
 
     def __init__(self):
         self.files: dict[str, object] = {}  # by name; any other name is a 404
-        self.calls: list[str] = []  # the URLs asked for
+        self.pages: object = {"schema": 1, "packages": []}  # what packages.json answers (or an exception to raise)
+        self.calls: list[str] = []  # the URLs asked for (a package's file, not the packages list)
+        self.page_calls = 0  # how often the tracker's packages.json was read (#982)
         self.options: list[tuple[float, int]] = []  # (timeout, attempts) of each request
         self.respond = None  # a function of the name that answers instead (it may raise or sleep)
 
@@ -354,11 +356,20 @@ class FakeTracker:
         if builds is not None:
             self.files[name]["builds"] = builds
 
+    def add_pages(self, *names: str) -> None:
+        """Names the tracker has a page for, as its packages.json lists them (#982)."""
+        self.pages = {"schema": 1, "packages": list(names)}
+
     def fetch_json(self, url, timeout, attempts):
         import urllib.error
 
         from wheelgap import notes
 
+        if url == notes.PACKAGES_URL:
+            self.page_calls += 1  # counted apart, so tests about the notes' lookups stay about those alone
+            if isinstance(self.pages, BaseException):
+                raise self.pages
+            return self.pages
         self.calls.append(url)
         self.options.append((timeout, attempts))
         name = url.removeprefix(notes.TRACKER + "/").removesuffix(".json")
@@ -378,7 +389,7 @@ def tracker(monkeypatch) -> FakeTracker:
     fake, real = FakeTracker(), pypi.fetch_json
 
     def fetch_json(url, timeout=20.0, attempts=4, max_bytes=None, deadline=None):
-        if url.startswith(notes.TRACKER + "/"):
+        if url == notes.PACKAGES_URL or url.startswith(notes.TRACKER + "/"):
             return fake.fetch_json(url, timeout, attempts)
         return real(url, timeout, attempts, max_bytes, deadline)
 
@@ -424,7 +435,7 @@ def fake_pypi(monkeypatch, tracker):
     calls = []
 
     def fetch_json(url, timeout=20.0, attempts=4, max_bytes=None, deadline=None):
-        if url.startswith(notes.TRACKER + "/"):
+        if url == notes.PACKAGES_URL or url.startswith(notes.TRACKER + "/"):
             return tracker.fetch_json(url, timeout, attempts)
         calls.append(url)
         if url.startswith("https://api.anaconda.org/package/conda-forge/"):

@@ -891,6 +891,9 @@ the checked release."""
 Suggestions = dict[int, release_suggest.Suggestion]
 """--suggest: by id() of a gap row's package that was looked up, the release it names for each gap target that has
 one (see release_suggest.suggest)."""
+TrackerPages = dict[int, str]
+"""A gap row's package's page on the tracker site, keyed by id(row): the link shown in text, JSON and Markdown
+(#982). Only names positively from PyPI (the --notes rule) and only packages the tracker has a page for."""
 
 
 def notes_eligible(
@@ -905,6 +908,28 @@ def notes_eligible(
         and any(t.platform in tracker.PLATFORMS for t in gap_targets(row, targets))
         and tracker.may_send(row.package, source, private)
     )
+
+
+def tracker_pages(
+    rows: list[Row],
+    targets: list[Target],
+    source_of: dict[int, Source],
+    private: frozenset[str] = frozenset(),
+    read_cache: bool = True,
+    write_cache: bool = True,
+) -> TrackerPages:
+    """Each gap row's package's page on the tracker site, by id(row) (#982): the whole picture for a package — which
+    platforms have wheels, since when, and what's coming. Only names positively from PyPI (the --notes rule, so a
+    private name never appears in a public URL) and only packages the tracker covers (its packages.json, one request
+    that names no package, through the 24-hour cache). The caller has already ruled out --offline, --index-url and a
+    WHEELGAP_INDEX_URL mirror; when the list can't be read, no link is shown, never guessed."""
+    eligible = [r for r in rows if notes_eligible(r, targets, source_of, private)]
+    if not eligible:
+        return {}
+    names = tracker.page_names(read_cache, write_cache)
+    if names is None:
+        return {}
+    return {id(r): tracker.page_url(r.package.key) for r in eligible if r.package.key in names}
 
 
 def tracker_notes(
@@ -957,12 +982,14 @@ def render_explain(
     published_wheels: list[gapwheels.Fill] | None = None,
     pi_wheels: dict[int, piwheels.Hint] | None = None,
     upgrades: dict[tuple[int, Target], str] | None = None,
+    pages: TrackerPages | None = None,
 ) -> list[str]:
-    """`conda_forge`: --conda-forge hints, `piwheels`: --piwheels hints, `build_info`: --build-info answers and
+    """`conda_forge`: --conda-forge hints, `pi_wheels`: --piwheels hints, `build_info`: --build-info answers and
     `suggestions`: --suggest's, by id() of the row's package. `notes` and `builds` (the tracker's build lab results):
     --notes, by id() of the row. `published_wheels`: --fix's fills (from the gap wheel list, which may come from the
     1-hour cache), shown once per release under its first filled target. `upgrades`: --fix's, the release to move to by
-    (id(row), target), shown first under each target it fixes."""
+    (id(row), target), shown first under each target it fixes. `pages`: the tracker page of a gap row's package
+    (#982), shown once per package under its first gap."""
     multi_py = len({t.python for t in targets}) > 1
     filled: dict[int, list[gapwheels.Fill]] = {}
     for fill in published_wheels or []:
@@ -983,6 +1010,7 @@ def render_explain(
             and not any(b.outcome != "built" or (b.extensions or 0) > 0 for _, b in lab)
         )
         ask = (issues_urls or {}).get(id(r.package))  # once per release, under its first gap
+        page = (pages or {}).get(id(r))  # once per package, under its first gap (#982)
         gap_wheel = filled.get(id(r))  # once per release, under its first filled target
         unsure = [t for t in targets if t in r.unknown_reasons and t not in r.ignored]
         if unsure:  # a Poetry 1.x lock without its project's dependencies (#815): one reason for every such target
@@ -1016,6 +1044,9 @@ def render_explain(
                 hash_rejected=r.package.hash_rejected,
             )
             out += [f"  {line}" for line in lines]
+            if page:
+                out.append(f"  tracker page: {page}")
+                page = None
             if ask:
                 out.append(f"  ask for a wheel: {ask}")
                 ask = None
@@ -1155,6 +1186,7 @@ def report_json(
     image_unread: bool = False,
     from_log_notes: list[dict[str, str]] | None = None,
     lockdown_plan: dict[str, object] | None = None,
+    pages: TrackerPages | None = None,
 ) -> str:
     multi_py = len({t.python for t in targets}) > 1
     gaps = [r for r in rows if not r.ok]
@@ -1167,6 +1199,8 @@ def report_json(
             "error": r.package.error,
             "results": {t.label(multi_py): r.results[t].value for t in targets},
         }
+        if pages is not None:  # #982: the package's page on the tracker site, when it has one (None otherwise)
+            out["tracker_url"] = pages.get(id(r))
         if fix_cells is not None:  # --fix: by gap target, its way out (an upgrade, a gap wheel or none)
             out["fix"] = {c.target.label(multi_py): fix.to_json(c) for c in fix_cells if c.row is r}
         if pyodide_lock and Status.BUNDLED in r.results.values():
@@ -1654,10 +1688,11 @@ def render_markdown(
     pi_wheels: dict[int, piwheels.Hint] | None = None,
     fix_hint: str | None = None,
     not_covered: list[str] | None = None,
+    pages: TrackerPages | None = None,
 ) -> list[str]:
     """The same report as the text output, as GitHub-flavoured Markdown (for a job summary or a PR comment).
     `not_covered` says what a --dockerfile-inputs answer doesn't cover (dockerfile_qualifiers): the headline then
-    says so."""
+    says so. `pages`: the tracker page of a gap row's package (#982), linked in the package's table cell."""
     plain = Style(False)
     gaps = [r for r in rows if not r.ok]
     total_pkgs = len(_group_rows(rows))
@@ -1695,8 +1730,14 @@ def render_markdown(
         out.append("| " + " | ".join(_md(h) for h in headers) + " |")
         out.append("| " + " | ".join("---" for _ in headers) + " |")
         for r in shown:
-            cells = [gap_name(r), r.package.version or "?"] + [cell(r, t)[0] for t in targets]
-            out.append("| " + " | ".join(_md(c) for c in cells) + " |")
+            # #982: a gap package the tracker covers has its name linked to its tracker page. Built as Markdown
+            # apart, not escaped again: _md() would turn the link's brackets and parens into literal text.
+            if pages is not None and id(r) in pages:
+                name = f"[{_md(gap_name(r))}]({pages[id(r)]})"
+            else:
+                name = _md(gap_name(r))
+            cells = [name, _md(r.package.version or "?")] + [_md(cell(r, t)[0]) for t in targets]
+            out.append("| " + " | ".join(cells) + " |")
         out.append("")
         hidden = [] if args.all else [r for r in rows if r.ok]
         if hidden:
@@ -1748,6 +1789,7 @@ def render_markdown(
             builds=builds,
             issues_urls=issues_urls,  # inside the fence below, so shown exactly, with no escaping
             pi_wheels=pi_wheels,
+            pages=pages,  # the plain URL inside the fence; the table above has the link
         )
         fence = "`" * max([3, *(len(run) + 1 for line in lines for run in re.findall(r"`+", line))])
         out += ["<details><summary>Why (rejected wheels)</summary>", "", fence, *lines, fence, "", "</details>", ""]
@@ -3474,6 +3516,12 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             )
     conda_forge = conda_forge_hints(gaps, targets, sources, index_url, quiet, cached) if args.conda_forge else {}
     pi_wheels = piwheels_hints(gaps, targets, sources, index_url, quiet, cached) if args.piwheels else {}
+    # The tracker's page for a gap package (#982): the link names no package, so it's read whenever there's a gap,
+    # not only with --notes; never offline, nor when packages come from another index (the --notes rule).
+    pages: TrackerPages = {}
+    if gaps and not notes_off:
+        private = origin.private_names(sources, simple_index=index_url)
+        pages = tracker_pages(gaps, targets, source_of, private=private, **cached)
     # None: not asked for. Like the hints above, it never changes a status or the exit code.
     suggestions: Suggestions | None = None
     unlooked: dict[int, str] = {}  # --fix: why a pinned gap package's releases weren't looked up, by id() of it
@@ -3849,6 +3897,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 else lockdown.to_json(
                     lockdown_plan, len({t.python for t in targets}) > 1, fix_cells, args.lockdown_format
                 ),
+                pages=pages,
             )
         )
         return code
@@ -3878,6 +3927,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                         pi_wheels=pi_wheels,
                         fix_hint=fix_hint,
                         not_covered=not_covered,
+                        pages=pages,
                     ),
                     *fix.markdown_lines(fix_cells or [], multi_py, unlooked, fix_issues),
                     *gapwheels.markdown_lines(
@@ -3943,6 +3993,10 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         hidden = [] if args.all else [r for r in rows if r.ok]
         if hidden:
             print(style.dim(f"{hidden_line(hidden, shown)} (--all to show)"))
+        # #982: each gap package's tracker page, once per package, without --explain too.
+        for r in shown:
+            if (page := pages.get(id(r))) and not args.explain:
+                print(style.dim(f"{r.package.name}: tracker page {page}"))
         if args.explain and gaps:
             if hidden:
                 print()
@@ -3958,6 +4012,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 issues_urls=issues_urls,
                 published_wheels=fills,
                 pi_wheels=pi_wheels,
+                pages=pages,
                 upgrades={
                     (id(c.row), c.target): c.version for c in fix_cells or [] if c.kind == fix.UPGRADE and c.version
                 },

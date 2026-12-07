@@ -466,8 +466,8 @@ def test_a_compiled_requirements_file_is_checked_as_written(index, capsys, tmp_p
     err = capsys.readouterr().err
     assert "requirements.txt already lists what it installs" in err
     assert "--deps resolved" not in err
-    # nothing resolved, so the only lookups are the two packages the file names
-    assert index and all("/lib/" in url or "/crypt/" in url for url in index)
+    # nothing resolved, so the only package lookups are the two the file names (packages.json names no package)
+    assert index and all("/lib/" in url or "/crypt/" in url or url.endswith("/packages.json") for url in index)
     assert code == 1
 
 

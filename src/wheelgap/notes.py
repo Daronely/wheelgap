@@ -42,6 +42,12 @@ SCHEMA = 1  # of the tracker's package files: it goes up if a field changes mean
 TIMEOUT = 10.0  # seconds, for each request (one attempt, no retries)
 DEADLINE = 15.0  # seconds, for all the lookups of a run
 WORKERS = 16
+# The whole tracker in one file: the names that have a page on the site (its top 5,000, by download). Read once per
+# run, through pypi.fetch_json and the 24-hour cache, to link a gap package to its page (page_url, #982). The file
+# names no package, so it is read whenever a run has a gap, not only with --notes; like a package file, it comes from
+# a public repository, so a `packages` that isn't a list of normalised names means no page at all (never an error).
+PACKAGES_URL = "https://wheelgap.github.io/tracker/data/packages.json"
+PAGE = "https://wheelgap.github.io/tracker/p/{name}/"
 # The format, as notes/README.md and scripts/check_notes.py in https://github.com/wheelgap/tracker define it.
 # The platforms the tracker scans: a note names some of these, or ["all"], which means these and no other target.
 PLATFORMS = frozenset(
@@ -505,3 +511,27 @@ def lookup(
                 cache.save_lab(TRACKER, name, [b.as_json() for b in builds])
     stop.set()
     return found, built, cut
+
+
+def page_names(read_cache: bool = True, write_cache: bool = True) -> frozenset[str] | None:
+    """The names that have a page on the tracker site (its `packages.json`, the 5,000 most downloaded), or None when
+    the list can't be read: a link is then left out, never guessed. The list names no package, so reading it sends
+    nothing away; a `packages` that isn't a list of normalised names is the same as no page at all."""
+    if cached := (cache.load_tracker_pages() if read_cache else None):
+        return cached
+    try:
+        data: object = pypi.fetch_json(PACKAGES_URL, timeout=TIMEOUT, attempts=1)
+    except Exception:  # unreachable, a timeout, an HTTP error, a body that isn't JSON...
+        return None
+    names = data.get("packages") if isinstance(data, dict) else None
+    if not isinstance(names, list) or not all(isinstance(n, str) and _NAME.fullmatch(n) for n in names):
+        return None
+    pages = frozenset(names)
+    if write_cache:
+        cache.save_tracker_pages(pages)
+    return pages
+
+
+def page_url(name: str) -> str:
+    """The tracker page URL for a normalised name. The page exists only for names page_names() returned."""
+    return PAGE.format(name=name)

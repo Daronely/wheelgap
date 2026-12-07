@@ -3162,6 +3162,7 @@ def _assert_matches_output_schema(data):
             "via",
             "direct",
             "issues_url",
+            "tracker_url",
             "build_requires",
             "build_needs",
             "notes",

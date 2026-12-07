@@ -678,6 +678,13 @@ them (`{"win-arm64": ["mcp", "httpx"]}`). `direct` has entries only for uv.lock,
 leaves out a target where the package is itself a direct dependency, and may leave one out when the lockfile doesn't
 record which direct dependency asked for an extra that leads to the package (Poetry 1.x).
 
+A package with a gap also gets `tracker_url`, with or without `--explain`: its page on the
+[coverage tracker](https://wheelgap.github.io/tracker/), which shows which platforms have wheels, since when, and
+what's coming, or `null` when it has no page, isn't positively from PyPI, or the run is `--offline`, `--index-url`
+or a `WHEELGAP_INDEX_URL` mirror — the same rule as the notes. The text output names it (`numpy: tracker page
+https://…`) and the Markdown table links the package's name to it. Reading the tracker's list of covered packages is
+one request that names no package, cached for 24 hours.
+
 For a `uv.lock` checked with `--online`, a package with files that uv installs and pip would refuse (uv checks only
 the `Requires-Python` lower bound) also gets `pip_refuses`, with or without `--explain`: those files, each
 mapped to the reason, as in `{"agent_client_protocol-0.11.1-py3-none-any.whl": "requires Python <3.15,>=3.10"}`. Its
