@@ -2,7 +2,8 @@
 
 There are four ways to give a coding agent wheelgap: a few lines in your project's
 [`AGENTS.md`](#for-your-projects-agentsmd), the `check-wheels` skill, a Cursor rule, or the
-[MCP server](mcp.md). For an agent or script that runs the command line itself, the
+[MCP server](mcp.md) — and for GitHub's Copilot coding agent there is [a section of its
+own](#github-copilot-coding-agent). For an agent or script that runs the command line itself, the
 [agent recipe](recipes.md#using-wheelgap-from-an-agent-or-script) covers the exit codes and reading `--json`.
 
 ## For your project's AGENTS.md
@@ -145,6 +146,77 @@ Set `WHEELGAP_POST_TOOL_USE=0` (or `false`, `no`, `off`) in the hook environment
 For a Cursor project rule instead, copy
 [`integrations/cursor/wheelgap.mdc`](https://github.com/wheelgap/wheelgap/blob/main/integrations/cursor/wheelgap.mdc)
 to `.cursor/rules/`.
+
+## GitHub Copilot coding agent
+
+GitHub's Copilot coding agent works in a GitHub Actions environment of its own, so it needs the
+two repository pieces below: a workflow that installs [uv](https://docs.astral.sh/uv/) (without
+it, `uvx` is not on the agent's `PATH` and every wheelgap call fails), and the instructions that
+tell it when to call wheelgap at all. Copilot reads an `AGENTS.md` at the repository root since
+August 2025, alongside the older `.github/copilot-instructions.md`, so the
+[block above](#for-your-projects-agentsmd) reaches it as-is — no Copilot-specific file needed.
+
+**Setup steps.** `.github/workflows/copilot-setup-steps.yml` installs uv, which makes
+`uvx wheelgap@latest` work in the agent's environment. The job **must** be called
+`copilot-setup-steps` (anything else is ignored), the file must be on your default branch, and
+the run is capped at 59 minutes:
+
+```yaml
+name: Copilot setup steps
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [.github/workflows/copilot-setup-steps.yml]
+  pull_request:
+    paths: [.github/workflows/copilot-setup-steps.yml]
+
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --group dev   # if the project itself manages deps with uv; drop otherwise
+```
+
+Only `steps`, `permissions`, `runs-on`, `services`, `snapshot` and `timeout-minutes` are honored
+— triggers other than `workflow_dispatch` are for validating your own changes to the file. If a
+step fails, the agent starts with whatever installed up to that point, so keep the setup minimal:
+installing uv alone is enough for `uvx wheelgap@latest`.
+
+**Instructions.** With an `AGENTS.md` at the root (Copilot reads it since August 2025, the same
+file Codex, Cursor, Jules, Amp and Claude Code read), paste the
+[block above](#for-your-projects-agentsmd) into it. For a repository that prefers GitHub's own
+format, `.github/copilot-instructions.md` holds the same block — both are read, so pick one and
+keep one.
+
+**The MCP server.** Agents without a shell, or those you would rather not give one, can call
+wheelgap as a tool. In the repository's **Settings > Copilot > MCP servers**, paste:
+
+```json
+{
+  "mcpServers": {
+    "wheelgap": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "wheelgap", "wheelgap-mcp"],
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+`tools` is required by the settings — `["*"]` enables all nine tools; the server is read-only
+(`check_project`, `check_package`, `check_lockfile`, `check_dockerfile`, `check_dist`,
+`diff_lockfiles`, `explain_install_failure`, `suggest_targets`, `list_targets`; the full list is
+in [the MCP guide](mcp.md#tools)), so there is nothing to allowlist around. The server needs uv
+too, so keep the setup-steps workflow above even when the agent only uses MCP. GitHub's docs
+suggest verifying the startup by assigning the agent a test issue and checking the session's
+"Start MCP Servers" step: a successful start lists the tools.
 
 ## The MCP server
 
