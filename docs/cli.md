@@ -693,6 +693,22 @@ naming the packages, so use a lockfile instead. A `--pyodide-lock` URL is refuse
 
 Don't read or save the 24-hour [cache](how-it-works.md#cache) of pinned package lookups for this run.
 
+### `--share` {#share}
+
+After the text report, print the [checker](https://wheelgap.github.io/tracker/check/) link that reruns exactly this check —
+one line ending `Share this check: https://wheelgap.github.io/tracker/check/?repo=…&lock=…&py=…&t=…` — so the result can be
+posted in an issue or a PR where it renders as a card. The link is built from this run's own resolved targets and the
+input file's path in the repository, so it appears only when the page can repeat the check:
+
+- the input is in a checkout of a **public github.com repository** (read from the `origin` remote and confirmed with one
+  unauthenticated `api.github.com` request — package names are never sent anywhere; `--offline` is refused outright);
+- one input at most, and of the flags that change the answer only `-p/--python`, `-t/--target` and `--explain` (no
+  `--dist`, `--dockerfile`, `diff`, `--glibc`, `--ignore`, `--extra`, …);
+- the targets are ones the page has settings for, and every Python was checked on every platform.
+
+Anything else prints a one-line reason there is no link instead. The [Action](ci.md) ends a public repository's job
+summary with the same link, built by the same rules.
+
 ### `--clear-cache` {#clear-cache}
 
 Delete the cache of pinned package lookups first. With no `INPUT`, do only that. It touches only wheelgap's own entry

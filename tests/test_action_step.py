@@ -8,7 +8,6 @@ environment variables. Both, and `python3`, record it if the token ever reaches 
 
 import base64
 import html
-import importlib.util
 import json
 import os
 import shutil
@@ -981,12 +980,31 @@ def test_the_share_helper_reads_wheelgaps_own_json(tmp_path, monkeypatch, capsys
     monkeypatch.chdir(work)
     assert main(["--json", "--exit-zero", "-p", "next", "-t", "all"]) == 0
     report = json.loads(capsys.readouterr().out)
-    spec = importlib.util.spec_from_file_location("action_share_link", SHARE_HELPER)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
+    from wheelgap import share
+
     env = {**PUBLIC, "WHEELGAP_REPO": "owner/name"}
     platforms = "linux-x86_64,linux-aarch64,musl-x86_64,musl-aarch64,macos-arm64,macos-x86_64,win-amd64,win-arm64"
-    assert helper.share_url(["-p", "next", "-t", "all"], report, env) == (
-        f"{CHECKER}?repo=owner/name&lock=uv.lock&py=3.15&t={platforms}"
+    assert share.share_url(
+        report, repo="owner/name", item=share.the_input(["-p", "next", "-t", "all"]), environ=env
+    ) == (f"{CHECKER}?repo=owner/name&lock=uv.lock&py=3.15&t={platforms}")
+    assert share.the_input(["-p", "next", "--offline"]) is None
+    # The script the step runs is a thin runner over the same rules; run it as the step does.
+    done = subprocess.run(
+        [sys.executable, str(SHARE_HELPER), "-p", "next", "-t", "all"],
+        input=json.dumps(report),
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, **env},
     )
-    assert helper.share_url(["-p", "next", "--offline"], report, env) is None
+    assert done.stdout.strip() == f"{CHECKER}?repo=owner/name&lock=uv.lock&py=3.15&t={platforms}"
+    # An arg the page can't repeat: the script prints nothing, as the step's [ -n "$share" ] expects.
+    quiet = subprocess.run(
+        [sys.executable, str(SHARE_HELPER), "-p", "next", "--offline"],
+        input=json.dumps(report),
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, **env},
+    )
+    assert quiet.stdout == ""

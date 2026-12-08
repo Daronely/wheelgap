@@ -20,7 +20,7 @@ from packaging.markers import InvalidMarker, Marker
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
-from . import __version__, cache, condaforge, fix, gapwheels, lockdown, origin, piwheels, pytorch
+from . import __version__, cache, condaforge, fix, gapwheels, lockdown, origin, piwheels, pytorch, share
 from . import cutoff as upload_cutoffs
 from . import notes as tracker
 from . import suggest as release_suggest
@@ -353,6 +353,13 @@ def make_parser() -> argparse.ArgumentParser:
         "--online", action="store_true", help="re-check lockfile packages against PyPI instead of trusting the lockfile"
     )
     p.add_argument("--offline", action="store_true", help="never contact an index; fail if an input needs one")
+    p.add_argument(
+        "--share",
+        action="store_true",
+        help="print the wheelgap.github.io checker link that reruns exactly this check, when the input is in a "
+        "public github.com repository and the check can be repeated (never with --offline, --dist, --dockerfile, "
+        "diff or --json; one unauthenticated api.github.com request, no package names sent)",
+    )
     p.add_argument(
         "--no-cache",
         action="store_true",
@@ -1173,6 +1180,63 @@ def blocking_line(blocking: Blocking) -> str:
     if n:
         return f"blocking {blocking.newer}: none known ({unchecked})"
     return f"blocking {blocking.newer}: none (every gap on {blocking.newer} is on {blocking.older} too)"
+
+
+def share_report(
+    args: argparse.Namespace,
+    source_labels: list[str],
+    sources: list[Source],
+    targets: list[Target],
+    ignored: list[tuple[str, list[str] | None]],
+    advisory: frozenset[Target],
+) -> dict[str, object] | None:
+    """The --json fields the checker link needs, built the same way report_json builds them."""
+    if not args.share:
+        return None
+    multi_py = len({t.python for t in targets}) > 1
+    return {
+        "sources": source_labels,
+        "targets": [{"label": t.label(multi_py), "python": t.python, "platform": t.platform} for t in targets],
+        "ignored": [name for name, platforms in ignored if platforms is None],
+        "ignored_targets": [
+            {"name": name, "platforms": platforms} for name, platforms in ignored if platforms is not None
+        ],
+        "advisory": [t.label(multi_py) for t in targets if t in advisory],
+        "directory_inputs": directory_inputs_json(sources),
+    }
+
+
+def share_line(args: argparse.Namespace, report: dict[str, object] | None) -> str | None:
+    """The checker link `--share` prints after the text report (#995), or None (with the reason said).
+
+    The link must rerun exactly this check, or not be there at all — the rules live in `share.py`
+    (the Action's share line, #991, builds links with them too). `report` carries the run's own
+    resolved targets and the file it read; the flags were already limited at parse time to the ones
+    the checker page has settings for. Only a public github.com repository the input is checked out
+    from gets one (one unauthenticated api.github.com request; package names are never sent), and
+    --offline never gets here (the flag is refused with --share).
+    """
+    if not args.share or report is None:
+        return None
+    item = args.inputs[0] if args.inputs else "."
+    folder = Path(item)
+    folder = folder if folder.is_dir() else folder.parent
+    remote = share.git(folder, "config", "--get", "remote.origin.url")
+    if not remote:
+        print("no share link: no git remote named origin")
+        return None
+    if share.REMOTE.fullmatch(remote) is None:
+        print("no share link: the origin remote is not a github.com repository")
+        return None
+    repo = share.public_repo(folder)
+    if repo is None:
+        print("no share link: the github.com repository is private, or github.com didn't answer")
+        return None
+    url = share.share_url(report, repo="/".join(repo), item=item)
+    if url is None:
+        print("no share link: this run's targets or input can't be repeated on the checker page")
+        return None
+    return url
 
 
 def report_json(
@@ -2500,6 +2564,67 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         parser.error("--list-targets has no Markdown form (use --json)")
     if args.offline and args.online:
         parser.error("--offline and --online can't be used together")
+    if args.share:
+        given = [
+            flag
+            for flag, value in (
+                ("--json", args.json),
+                ("--markdown", args.markdown),
+                ("--offline", args.offline),
+                ("--dist", bool(args.dist)),
+                ("--dockerfile", args.dockerfile is not None),
+                ("--from-log", args.from_log is not None),
+                ("--lockdown", args.lockdown),
+                ("--list-targets", args.list_targets),
+                ("--suggest-targets", args.suggest_targets is not None),
+                ("--badge", args.badge is not None),
+                ("--junit", args.junit is not None),
+                ("--sarif", args.sarif is not None),
+            )
+            if value
+        ]
+        if given:
+            parser.error(f"--share prints one link after the text report, so it can't be used with {', '.join(given)}")
+        # The checker page repeats a plain check: one input at most, and of the flags that change the
+        # answer only -p/--python, -t/--target and --explain (presentation — --exit-zero, --color,
+        # --all, --no-cache, --github-annotations, --online — and -q, which the page has too, are fine).
+        changing = [
+            flag
+            for flag, value in (
+                ("--glibc", args.glibc is not None),
+                ("--musl", args.musl is not None),
+                ("--distro", args.distro is not None),
+                ("--macos", args.macos is not None),
+                ("--ios", args.ios is not None),
+                ("--android-api", args.android_api is not None),
+                ("--build-arg", bool(args.build_arg)),
+                ("--pyodide-lock", args.pyodide_lock is not None),
+                ("--extra", bool(args.extra)),
+                ("--all-extras", args.all_extras),
+                ("--group", bool(args.group)),
+                ("--no-dev", args.no_dev),
+                ("--only-group", bool(args.only_group)),
+                ("--environment", bool(args.environment)),
+                ("--conda-forge", args.conda_forge),
+                ("--piwheels", args.piwheels),
+                ("--deps", args.deps),
+                ("--suggest", args.suggest is not None),
+                ("--write-constraints", args.write_constraints is not None),
+                ("--notes", args.notes),
+                ("--fix", args.fix),
+                ("--ignore", bool(args.ignore)),
+                ("--advisory", bool(args.advisory)),
+                ("--index-url", args.index_url is not None),
+                ("--from-log", args.from_log is not None),
+                ("INPUT", len(args.inputs) > 1),
+            )
+            if value
+        ]
+        if changing:
+            parser.error(
+                "--share needs a run the checker page can repeat exactly, so it can't be used with "
+                + ", ".join(changing)
+            )
     if args.from_log is not None:
         given = [
             flag
@@ -4180,6 +4305,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 print(style.yellow(f"! {unseen_line}"))
         else:
             print(style.green(f"✓ {what} a wheel for {every}."))
+        if link := share_line(args, share_report(args, source_labels, sources, targets, ignored, advisory)):
+            print(style.dim(f"Share this check: {link}"))
         return code
 
     for line in target_lines(gaps, targets, style, advisory):
@@ -4202,6 +4329,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         print(ln)
     if unseen_line:
         print(style.yellow(f"! {unseen_line}"))
+    if link := share_line(args, share_report(args, source_labels, sources, targets, ignored, advisory)):
+        print(style.dim(f"Share this check: {link}"))
     return code
 
 
