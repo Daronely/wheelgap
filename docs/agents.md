@@ -178,9 +178,8 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v6
-      - run: uv sync --group dev   # if the project itself manages deps with uv; drop otherwise
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
 ```
 
 Only `steps`, `permissions`, `runs-on`, `services`, `snapshot` and `timeout-minutes` are honored
