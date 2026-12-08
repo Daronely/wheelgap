@@ -2,8 +2,8 @@
 
 There are four ways to give a coding agent wheelgap: a few lines in your project's
 [`AGENTS.md`](#for-your-projects-agentsmd), the `check-wheels` skill, a Cursor rule, or the
-[MCP server](mcp.md) — and for GitHub's Copilot coding agent there is [a section of its
-own](#github-copilot-coding-agent). For an agent or script that runs the command line itself, the
+[MCP server](mcp.md). GitHub's Copilot coding agent needs one extra workflow, covered in
+[its own section](#github-copilot-coding-agent). For an agent or script that runs the command line itself, the
 [agent recipe](recipes.md#using-wheelgap-from-an-agent-or-script) covers the exit codes and reading `--json`.
 
 ## For your project's AGENTS.md
@@ -179,13 +179,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10
 ```
 
 Only `steps`, `permissions`, `runs-on`, `services`, `snapshot` and `timeout-minutes` are honored
 — triggers other than `workflow_dispatch` are for validating your own changes to the file. If a
 step fails, the agent starts with whatever installed up to that point, so keep the setup minimal:
-installing uv alone is enough for `uvx wheelgap@latest`.
+installing uv alone is enough for `uvx wheelgap@latest`. The agent's firewall still applies when it runs:
+wheelgap reads PyPI (`pypi.org` and `files.pythonhosted.org`), which GitHub's recommended allowlist
+includes, so if you replace that list with your own, add both.
 
 **Instructions.** With an `AGENTS.md` at the root (Copilot reads it since August 2025, the same
 file Codex, Cursor, Jules, Amp and Claude Code read), paste the
