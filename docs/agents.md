@@ -181,7 +181,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2  # setup-uv has no major-only tag past v7
 ```
 
 Only `steps`, `permissions`, `runs-on`, `services`, `snapshot` and `timeout-minutes` are honored
